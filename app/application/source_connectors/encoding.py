@@ -1,4 +1,5 @@
 """Explicit text decoding: never silently garble Arabic sources."""
+from app.domain.source_errors import SourceError
 import codecs
 import re
 
@@ -31,14 +32,14 @@ def decode_bytes(data: bytes, declared: str | None = None) -> str:
         try:
             enc = _norm(declared)
         except LookupError:
-            raise ValueError("unsupported declared encoding") from None
+            raise SourceError("ENCODING_UNSUPPORTED") from None
         if enc not in ALLOWED:
-            raise ValueError("unsupported declared encoding")
+            raise SourceError("ENCODING_UNSUPPORTED")
         try:
             return data.decode(enc)
         except UnicodeDecodeError:
-            raise ValueError("content does not match its declared encoding") from None
+            raise SourceError("ENCODING_UNSUPPORTED") from None
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
-        raise ValueError("undeclared non-UTF-8 encoding; declare a supported charset") from None
+        raise SourceError("ENCODING_UNSUPPORTED") from None

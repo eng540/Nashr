@@ -3,6 +3,7 @@ import hashlib
 import io
 import zipfile
 
+from app.domain.source_errors import SourceError
 from app.domain.source_ingest import ImportedItem
 
 
@@ -16,9 +17,9 @@ def _header_precheck(infos) -> None:
     count in check_zip_safe is. (zipfile itself truncates reads at the declared size,
     so a forged header cannot inflate output; it fails CRC instead.)"""
     if len(infos) > MAX_ENTRIES:
-        raise ValueError("archive has too many entries")
+        raise SourceError("ARCHIVE_REJECTED")
     if sum(i.file_size for i in infos) > MAX_UNCOMPRESSED:
-        raise ValueError("archive uncompressed size exceeds cap")
+        raise SourceError("ARCHIVE_REJECTED")
 
 
 def check_zip_safe(data: bytes) -> None:
@@ -27,7 +28,7 @@ def check_zip_safe(data: bytes) -> None:
     try:
         z = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
-        raise ValueError("unreadable archive") from exc
+        raise SourceError("CONTENT_UNREADABLE") from exc
     infos = z.infolist()
     _header_precheck(infos)
     total = 0
@@ -42,16 +43,16 @@ def check_zip_safe(data: bytes) -> None:
                         break
                     total += len(chunk)
                     if total > MAX_UNCOMPRESSED:
-                        raise ValueError("archive uncompressed size exceeds cap")
+                        raise SourceError("ARCHIVE_REJECTED")
                     if total > MAX_RATIO * max(len(data), 1):
-                        raise ValueError("archive compression ratio too high")
+                        raise SourceError("ARCHIVE_REJECTED")
     except (zipfile.BadZipFile, EOFError, OSError, NotImplementedError) as exc:
-        raise ValueError(f"unreadable archive: {exc}") from exc
+        raise SourceError("CONTENT_UNREADABLE") from exc
 
 
 def _item(ext_id, title, text, mime):
     if not text.strip():
-        raise ValueError("document has no readable text")
+        raise SourceError("CONTENT_EMPTY")
     return ImportedItem(ext_id, title or ext_id, text,
                         hashlib.sha256(text.encode("utf-8")).hexdigest(), mime)
 
@@ -62,7 +63,7 @@ def import_docx(document_id: str, data: bytes, title: str = "") -> list[Imported
     try:
         doc = docx.Document(io.BytesIO(data))
     except Exception as exc:
-        raise ValueError(f"unreadable docx: {exc}") from exc
+        raise SourceError("CONTENT_UNREADABLE") from exc
     text = "\n".join(p.text for p in doc.paragraphs if p.text.strip())
     return [_item(document_id, title, text, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")]
 
@@ -74,7 +75,7 @@ def import_epub(book_id: str, data: bytes, title: str = "") -> list[ImportedItem
     try:
         z = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
-        raise ValueError("unreadable epub") from exc
+        raise SourceError("CONTENT_UNREADABLE") from exc
     items = []
     for name in sorted(z.namelist()):
         if name.lower().endswith((".xhtml", ".html", ".htm")):
@@ -84,5 +85,5 @@ def import_epub(book_id: str, data: bytes, title: str = "") -> list[ImportedItem
             if text.strip():
                 items.append(_item(f"{book_id}#{name}", p.title or name, text, "application/xhtml+xml"))
     if not items:
-        raise ValueError("epub has no readable chapters")
+        raise SourceError("CONTENT_EMPTY")
     return items

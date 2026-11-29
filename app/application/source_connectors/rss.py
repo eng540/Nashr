@@ -6,6 +6,7 @@ lives outside this module; tests inject feed bytes directly.
 import hashlib
 from datetime import datetime, timezone
 
+from app.domain.source_errors import SourceError
 from app.domain.source_ingest import ImportedItem
 
 CONNECTOR_KIND = "rss"
@@ -33,13 +34,14 @@ def _entry_published(entry) -> datetime | None:
     return None
 
 
-def parse_feed(feed_bytes: bytes) -> list[ImportedItem]:
+def parse_feed(feed_bytes: bytes, content_type: str | None = None) -> list[ImportedItem]:
     """Turn raw RSS/Atom bytes into ImportedItems; empty/broken feeds fail loudly."""
     import feedparser  # imported lazily so the domain stays dependency-free
 
-    parsed = feedparser.parse(feed_bytes)
+    headers = {"content-type": content_type} if content_type else None
+    parsed = feedparser.parse(feed_bytes, response_headers=headers)
     if parsed.bozo and not parsed.entries:
-        raise ValueError(f"unparseable feed: {getattr(parsed, 'bozo_exception', 'unknown')}")
+        raise SourceError("CONTENT_UNREADABLE")
     items = []
     for entry in parsed.entries:
         text = _entry_text(entry)

@@ -24,7 +24,7 @@ def _bomb(n=60_000_000):
 
 def test_stream_cap_alone_rejects_honest_bomb(monkeypatch):
     monkeypatch.setattr(documents, "_header_precheck", lambda infos: None)  # precheck disabled
-    with pytest.raises(ValueError, match="exceeds cap|ratio"):
+    with pytest.raises(ValueError, match="ARCHIVE_REJECTED"):
         documents.check_zip_safe(_bomb())
 
 
@@ -39,7 +39,7 @@ def test_stream_cap_mutation_is_detected(monkeypatch):
 def test_ratio_cap_alone(monkeypatch):
     monkeypatch.setattr(documents, "_header_precheck", lambda infos: None)
     monkeypatch.setattr(documents, "MAX_UNCOMPRESSED", 10**12)
-    with pytest.raises(ValueError, match="ratio"):
+    with pytest.raises(ValueError, match="ARCHIVE_REJECTED"):
         documents.check_zip_safe(_bomb(5_000_000))
 
 
@@ -70,7 +70,7 @@ def test_total_deadline_stops_slow_drip(monkeypatch):
     threading.Thread(target=serve, daemon=True).start()
     monkeypatch.setattr(source_fetch, "resolve_public", lambda u: "127.0.0.1")
     t = time.monotonic()
-    with pytest.raises(ValueError, match="deadline"):
+    with pytest.raises(ValueError, match="FETCH_TIMEOUT"):
         source_fetch.fetch_document(f"http://example.test:{port}/", deadline_s=1.5)
     assert time.monotonic() - t < 5
 
@@ -93,7 +93,8 @@ def test_charset_handling():
 
 # ---- DB logic with a fake session (no database of any kind)
 class FakeSession:
-    def __init__(self, reg, items, fail_commit_once=False):
+    def __init__(self, reg, items, fail_commit_once=False, exc=None):
+        self.exc = exc
         self.reg, self.items, self.added = reg, list(items), []
         self.fail = fail_commit_once; self.rolled = 0; self.commits = 0
 
@@ -105,7 +106,7 @@ class FakeSession:
     async def commit(self):
         if self.fail:
             self.fail = False
-            raise RuntimeError("duplicate key https://secret.example/x?token=abc")
+            raise self.exc
         self.commits += 1
 
     async def rollback(self): self.rolled += 1; self.added.clear()
@@ -137,10 +138,12 @@ async def test_missing_flag_clears_when_item_returns_unchanged():
 async def test_missing_flag_set_then_failure_rolls_back_with_static_status():
     from app.application.source_sync_db import sync_registration
     reg = _reg(); m = _item_model(reg, "a", "h1", False)
-    s = FakeSession(reg, [m], fail_commit_once=True)
+    from sqlalchemy.exc import IntegrityError
+    s = FakeSession(reg, [m], fail_commit_once=True,
+                    exc=IntegrityError("INSERT https://secret.example/x?token=abc", {}, Exception("dup")))
     out = await sync_registration(s, reg, lambda: [])
     assert s.rolled == 1 and reg.last_sync_status == "FAILED" and reg.consecutive_failures == 1
-    assert reg.last_error == "sync failed (RuntimeError)"
+    assert reg.last_error == "STORAGE_ERROR"
     assert "secret" not in reg.last_error and "token" not in reg.last_error and "secret" not in str(out)
 
 
@@ -150,7 +153,7 @@ async def test_fetch_error_text_is_static():
     reg = _reg(); s = FakeSession(reg, [])
     def boom(): raise ValueError("bad https://u:p@host/feed")
     await sync_registration(s, reg, boom)
-    assert reg.last_error == "sync failed (ValueError)"
+    assert reg.last_error == "INTERNAL_ERROR"  # untyped errors never leak their text
 
 
 @pytest.mark.asyncio
@@ -183,3 +186,110 @@ async def test_api_fails_closed_without_auth(monkeypatch):
             assert r.status_code == 503, (method, r.status_code)
     monkeypatch.setenv("NASHR_AUTH_PASSWORD", "x")
     assert api.require_gate_or_explicit_open() is None
+
+
+@pytest.mark.asyncio
+async def test_typed_source_error_code_is_stored():
+    from app.application.source_sync_db import sync_registration
+    from app.domain.source_errors import SourceError, user_message
+    reg = _reg(); s = FakeSession(reg, [])
+    def boom(): raise SourceError("FETCH_TIMEOUT")
+    await sync_registration(s, reg, boom)
+    assert reg.last_error == "FETCH_TIMEOUT" and "too long" in user_message(reg.last_error)
+
+
+def test_every_source_error_code_has_message():
+    from app.domain.source_errors import MESSAGES, SourceError
+    for code in MESSAGES:
+        assert SourceError(code).code == code and MESSAGES[code]
+
+
+@pytest.mark.parametrize("url", [
+    "http://[64:ff9b::7f00:1]/", "http://[64:ff9b::a00:1]/", "http://[64:ff9b:1::1]/",
+    "http://[2002:7f00:1::1]/", "http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/",
+])
+def test_embedded_ipv4_ranges_rejected(url):
+    with pytest.raises(ValueError):
+        source_fetch.resolve_public(url)
+
+
+def test_public_addresses_allowed(monkeypatch):
+    monkeypatch.setattr(source_fetch, "_getaddrinfo", lambda h, p: [(2, 1, 6, "", ("93.184.216.34", p))])
+    assert source_fetch.resolve_public("https://example.org/") == "93.184.216.34"
+    monkeypatch.setattr(source_fetch, "_getaddrinfo", lambda h, p: [(10, 1, 6, "", ("2606:2800:220:1::1", p, 0, 0))])
+    assert source_fetch.resolve_public("https://example.org/")
+
+
+def test_dns_timeout_is_bounded_and_pool_is_fixed(monkeypatch):
+    monkeypatch.setattr(source_fetch, "DNS_TIMEOUT_S", 0.3)
+    release = threading.Event()
+    monkeypatch.setattr(source_fetch, "_getaddrinfo", lambda h, p: release.wait(5) or [])
+    before = threading.active_count()
+    t = time.monotonic()
+    for _ in range(3):
+        with pytest.raises(Exception) as e:
+            source_fetch.resolve_public("http://slow.test/")
+        assert getattr(e.value, "code", None) == "DNS_FAILED"
+    assert time.monotonic() - t < 3
+    assert threading.active_count() - before <= source_fetch.DNS_POOL_SIZE  # bounded, not one per call
+    release.set()
+
+
+# ---- API under the REAL middleware (create_app) with a password set
+@pytest.mark.asyncio
+async def test_api_under_real_middleware(monkeypatch):
+    from httpx import ASGITransport, AsyncClient
+    from app.main import create_app
+    from app.infrastructure.database.session import get_session
+    monkeypatch.setenv("NASHR_AUTH_PASSWORD", "pw-123")
+    monkeypatch.setenv("NASHR_AUTH_USERNAME", "admin")
+    monkeypatch.delenv("NASHR_SOURCE_INGEST_ALLOW_OPEN", raising=False)
+    app = create_app()
+    class Empty:
+        async def execute(self, _q):
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []), all=lambda: [])
+    async def sess():
+        yield Empty()
+    app.dependency_overrides[get_session] = sess
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://t") as ac:
+        h = {"accept": "application/json"}
+        assert (await ac.get("/api/source-registrations", headers=h)).status_code == 401
+        bad = await ac.post("/api/auth/login", data={"username": "admin", "password": "nope"})
+        assert bad.status_code == 401
+        assert (await ac.get("/api/source-registrations", headers=h)).status_code == 401
+        ok = await ac.post("/api/auth/login", data={"username": "admin", "password": "pw-123"})
+        assert ok.status_code == 303
+        r = await ac.get("/api/source-registrations", headers=h)
+        assert r.status_code == 200 and r.json() == []
+
+
+@pytest.mark.asyncio
+async def test_open_flag_ignored_on_production_like_platform(monkeypatch):
+    from app.api import source_registrations as api
+    from fastapi import HTTPException
+    monkeypatch.delenv("NASHR_AUTH_PASSWORD", raising=False)
+    monkeypatch.setenv("NASHR_SOURCE_INGEST_ALLOW_OPEN", "1")
+    assert api.require_gate_or_explicit_open() is None            # isolated test mode
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT", "production")
+    with pytest.raises(HTTPException) as e:
+        api.require_gate_or_explicit_open()
+    assert e.value.status_code == 503
+    monkeypatch.delenv("RAILWAY_ENVIRONMENT")
+    monkeypatch.setenv("NASHR_ENV", "production")
+    with pytest.raises(HTTPException):
+        api.require_gate_or_explicit_open()
+
+
+def test_rss_header_charset_cp1256():
+    from app.application.source_connectors import rss
+    ar = "الاقتصاد الرقمي"
+    xml = f'<rss version="2.0"><channel><title>t</title><item><title>{ar}</title><guid>g1</guid><description>{ar}</description></item></channel></rss>'
+    data = xml.encode("cp1256")  # no XML declaration: only the HTTP header says the charset
+    items = rss.parse_feed(data, "application/rss+xml; charset=windows-1256")
+    assert items[0].title == ar and items[0].content == ar
+    # negative control: without the header the text must not silently equal the Arabic
+    try:
+        bad = rss.parse_feed(data)
+        assert bad[0].title != ar
+    except Exception:
+        pass

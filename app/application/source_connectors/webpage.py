@@ -2,6 +2,7 @@
 import hashlib
 from html.parser import HTMLParser
 
+from app.domain.source_errors import SourceError
 from app.domain.source_ingest import ImportedItem
 
 CONNECTOR_KIND = "web"
@@ -35,12 +36,12 @@ class _Text(HTMLParser):
 def import_page(url: str, html: str) -> list[ImportedItem]:
     """One page becomes one item keyed by its URL, with the URL kept as reference."""
     if not url.lower().startswith(("http://", "https://")):
-        raise ValueError("a full http(s) URL is required")
+        raise SourceError("URL_NOT_ALLOWED")
     p = _Text()
     p.feed(html)
     text = "\n".join(p.parts)
     if not text:
-        raise ValueError("page has no readable text")
+        raise SourceError("CONTENT_EMPTY")
     return [ImportedItem(url, p.title or url, text,
             hashlib.sha256(text.encode("utf-8")).hexdigest(), "text/html",
             metadata={"url": url})]

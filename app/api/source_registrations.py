@@ -13,6 +13,7 @@ from app.application import source_fetch
 from app.application.source_connectors import documents, rss, text, webpage
 from app.application.source_connectors.encoding import decode_bytes, sniff_declared
 from app.application.source_sync_db import sync_registration
+from app.domain.source_errors import SourceError, user_message
 from app.infrastructure.database.models import SourceItemModel, SourceRegistrationModel
 from app.infrastructure.database.session import get_session
 
@@ -21,8 +22,9 @@ def require_gate_or_explicit_open() -> None:
     isolated-test opt-in (NASHR_SOURCE_INGEST_ALLOW_OPEN=1) runs it ungated."""
     if os.getenv("NASHR_AUTH_PASSWORD"):
         return
-    if os.getenv("NASHR_SOURCE_INGEST_ALLOW_OPEN") == "1":
-        return
+    production_like = bool(os.getenv("RAILWAY_ENVIRONMENT")) or os.getenv("NASHR_ENV", "").lower() in ("production", "prod")
+    if os.getenv("NASHR_SOURCE_INGEST_ALLOW_OPEN") == "1" and not production_like:
+        return  # explicit isolated-test opt-in; ignored on production-like platforms
     raise HTTPException(503, "source ingest is disabled until authentication is configured")
 
 
@@ -43,7 +45,7 @@ def _out(row, item_count=0, missing=0):
     return {"id": str(row.id), "connector_kind": row.connector_kind, "locator": row.locator,
             "display_name": row.display_name, "active": row.active,
             "last_sync_status": row.last_sync_status, "last_sync_at": row.last_sync_at,
-            "last_error": row.last_error, "consecutive_failures": row.consecutive_failures,
+            "last_error": row.last_error, "last_error_message": user_message(row.last_error), "consecutive_failures": row.consecutive_failures,
             "item_count": item_count, "missing_upstream_count": missing}
 
 
@@ -60,10 +62,10 @@ async def register(body: RegistrationIn, session: AsyncSession = Depends(get_ses
     if kind not in URL_KINDS | FILE_KINDS:
         raise HTTPException(422, f"unsupported connector_kind; supported: {sorted(URL_KINDS | FILE_KINDS)}")
     if kind in URL_KINDS:
-        try:
-            source_fetch.assert_public_url(body.locator.strip())
-        except ValueError as exc:
-            raise HTTPException(422, str(exc))
+        try:  # DNS is blocking and bounded: keep it off the event loop
+            await asyncio.to_thread(source_fetch.assert_public_url, body.locator.strip())
+        except SourceError as exc:
+            raise HTTPException(422, {"code": exc.code, "message": user_message(exc.code)})
     row = SourceRegistrationModel(connector_kind=kind, locator=body.locator.strip(),
                                   display_name=(body.display_name or body.locator).strip())
     session.add(row)
@@ -94,7 +96,7 @@ async def sync(rid: UUID, session: AsyncSession = Depends(get_session)):
     def work():
         data, ctype = source_fetch.fetch_document(row.locator)
         if row.connector_kind == "rss":
-            return rss.parse_feed(data)
+            return rss.parse_feed(data, ctype)
         return webpage.import_page(row.locator, decode_bytes(data, sniff_declared(data, ctype)))
     try:  # blocking network work runs off the event loop; failures are recorded by the sync service
         items, err = await asyncio.to_thread(work), None

@@ -6,6 +6,7 @@ on the database later (persistence is gated on the user's migration approval).
 from datetime import datetime, timezone
 from typing import Callable, Protocol
 
+from app.domain.source_errors import reason_code
 from app.domain.source_ingest import (
     ImportedItem, ItemDisposition, SourceRegistration, classify_fetch,
 )
@@ -41,7 +42,7 @@ def run_sync(reg: SourceRegistration, fetch: Callable[[], list[ImportedItem]],
         fetched = fetch()
         result = classify_fetch(fetched, store.hashes(reg.id))
     except Exception as exc:  # connector or classification failure: visible, bounded retry
-        diag = f"sync failed ({type(exc).__name__})"  # static text + type; never raw exception text or URLs
+        diag = reason_code(exc)  # typed code only; never raw exception text or URLs
         return reg.sync_failed(now, diag), {"error": diag}
     counts = {d.value: 0 for d in ItemDisposition}
     for c in result.classified:

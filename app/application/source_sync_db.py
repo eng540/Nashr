@@ -1,14 +1,17 @@
 """Persist one source sync (phase 1). Failures roll back and are recorded as a status."""
 import hashlib
+import logging
 from datetime import datetime, timezone
 from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.domain.source_errors import SourceError, reason_code
 from app.domain.source_ingest import ItemDisposition, classify_fetch
 from app.infrastructure.database.models import SourceItemModel, SourceRegistrationModel
 
+logger = logging.getLogger(__name__)
 MAX_ID_LEN = 500
 
 
@@ -21,7 +24,16 @@ def stable_external_id(ext: str) -> str:
 
 
 def _diag(exc: Exception) -> str:
-    return f"sync failed ({type(exc).__name__})"
+    """Reason code only. The exception type is logged server-side; text and URLs never are."""
+    code = reason_code(exc)
+    if code == "INTERNAL_ERROR":
+        logger.warning("source sync failed: %s", type(exc).__name__)
+    return code
+
+
+def _is_db(exc: Exception) -> bool:
+    from sqlalchemy.exc import SQLAlchemyError
+    return isinstance(exc, SQLAlchemyError)
 
 
 async def _record_failure(session: AsyncSession, rid, diag: str) -> None:
@@ -69,5 +81,6 @@ async def sync_registration(session: AsyncSession, row: SourceRegistrationModel,
         await session.commit()
         return counts
     except Exception as exc:  # incl. unique violations from concurrent syncs
-        await _record_failure(session, rid, _diag(exc))
-        return {"error": _diag(exc)}
+        code = _diag(exc) if isinstance(exc, SourceError) else "STORAGE_ERROR" if _is_db(exc) else _diag(exc)
+        await _record_failure(session, rid, code)
+        return {"error": code}

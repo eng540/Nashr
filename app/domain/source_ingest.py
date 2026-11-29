@@ -16,6 +16,8 @@ from datetime import datetime, timezone
 from enum import Enum
 from uuid import UUID, uuid4
 
+from app.domain.source_errors import SourceError
+
 
 class SyncStatus(str, Enum):
     """Visible lifecycle of one registered source's last sync."""
@@ -117,9 +119,9 @@ def classify_fetch(fetched: list[ImportedItem],
     classified: list[ClassifiedItem] = []
     for item in fetched:
         if not item.external_id or not item.external_id.strip():
-            raise ValueError("every imported item needs a stable external_id")
+            raise SourceError("INVALID_ITEM")
         if item.external_id in seen:
-            raise ValueError(f"duplicate external_id in one fetch: {item.external_id}")
+            raise SourceError("DUPLICATE_ID")
         seen.add(item.external_id)
         stored = stored_hashes.get(item.external_id)
         if stored is None:
