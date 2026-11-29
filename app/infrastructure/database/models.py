@@ -277,6 +277,8 @@ class ArtifactModel(Base):
 
 class PublicationModel(Base):
     __tablename__ = "publications"
+    # Parity with migration 0010. NULL post_id rows are not constrained (SQL NULL semantics), same as the DB.
+    __table_args__ = (UniqueConstraint("post_id", "platform", "destination", name="uq_publications_post_platform_destination"),)
 
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     knowledge_unit_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("knowledge_units.id", ondelete="RESTRICT"), nullable=False)
@@ -380,6 +382,11 @@ class DiscoveryChunkModel(Base):
 
 class DiscoveryJobModel(Base):
     __tablename__ = "discovery_jobs"
+    __table_args__ = (
+        # Parity with migration 0006: one active (QUEUED/RUNNING) discovery job per source.
+        Index("uq_discovery_jobs_active_source", "source_id", unique=True,
+              postgresql_where=text("status IN ('QUEUED', 'RUNNING')"), sqlite_where=text("status IN ('QUEUED', 'RUNNING')")),
+    )
 
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     source_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("sources.id", ondelete="CASCADE"), nullable=False)
@@ -416,7 +423,12 @@ class PromptTemplateModel(Base):
 
 class PromptTemplateVersionModel(Base):
     __tablename__ = "prompt_template_versions"
-    __table_args__ = (UniqueConstraint("prompt_template_id", "version", name="uq_prompt_template_versions_template_version"),)
+    __table_args__ = (
+        UniqueConstraint("prompt_template_id", "version", name="uq_prompt_template_versions_template_version"),
+        # Parity with migration 0015: at most one PUBLISHED version per template (partial unique index).
+        Index("uq_prompt_template_versions_active", "prompt_template_id", unique=True,
+              postgresql_where=text("status = 'PUBLISHED'"), sqlite_where=text("status = 'PUBLISHED'")),
+    )
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     prompt_template_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("prompt_templates.id", ondelete="CASCADE"), nullable=False)
     version: Mapped[int] = mapped_column(Integer, nullable=False)
