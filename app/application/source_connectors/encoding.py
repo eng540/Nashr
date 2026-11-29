@@ -24,10 +24,13 @@ def sniff_declared(data: bytes, content_type: str | None = None) -> str | None:
 def decode_bytes(data: bytes, declared: str | None = None) -> str:
     """BOM wins, then a declared supported charset, then strict UTF-8.
     Anything else is an explicit error rather than replacement-character garble."""
-    if data.startswith(codecs.BOM_UTF8):
-        return data[3:].decode("utf-8")
-    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        return data.decode("utf-16")
+    try:
+        if data.startswith(codecs.BOM_UTF8):
+            return data[3:].decode("utf-8")
+        if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+            return data.decode("utf-16")
+    except UnicodeDecodeError:
+        raise SourceError("ENCODING_UNSUPPORTED") from None
     if declared:
         try:
             enc = _norm(declared)
