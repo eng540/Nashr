@@ -36,6 +36,14 @@ export type CandidatesResponse = {
   coverage: { units_total: number; units_used: number; pairs_examined: number; candidates_found: number; items_with_units: number; items_with_units_used: number; items_compared: number; pairs_eligible: number; items_loaded: number };
 };
 
+export type UnitRow = { id: string; unit_type: string; text: string; state: "ok" | "source_changed" | "source_missing" | string; source_name: string | null; title: string };
+export type UnitsResponse = { units: UnitRow[]; truncated: boolean; limit: number };
+export type SourceOpen = {
+  unit_id: string; state: "ok" | "source_changed" | "source_missing" | string; title: string; external_id: string; source_name: string | null; connector_kind: string | null;
+  saved_text: string; span_start: number; span_end: number;
+  context: { before: string; span: string; after: string; truncated_before: boolean; truncated_after: boolean } | null;
+};
+
 export const URL_KINDS = ["rss", "web"] as const;
 export const FILE_KINDS = ["text", "docx", "epub", "transcript"] as const;
 const BASE = "/api/source-registrations";
@@ -94,6 +102,8 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const sourceRegistryApi = {
+  units: () => call<UnitsResponse>("/api/source-units?limit=50"),
+  openSource: (unitId: string) => call<SourceOpen>(`/api/source-units/${unitId}/source`),
   list: () => call<SourceRegistration[]>(BASE),
   register: (body: { connector_kind: string; locator: string; display_name: string }) =>
     call<SourceRegistration>(BASE, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),

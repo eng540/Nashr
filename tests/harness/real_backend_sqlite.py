@@ -10,7 +10,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from app.infrastructure.database.models import SourceItemModel, SourceRegistrationModel
+from app.infrastructure.database.models import SourceItemModel, SourceRegistrationModel, SourceUnitModel, SourceUnitRelationModel
 from app.infrastructure.database.session import get_session
 from app.main import create_app
 
@@ -18,6 +18,8 @@ port, dbfile = int(sys.argv[1]), sys.argv[2]
 eng = create_engine(f"sqlite:///{dbfile}", poolclass=StaticPool, connect_args={"check_same_thread": False})
 SourceRegistrationModel.__table__.create(eng, checkfirst=True)
 SourceItemModel.__table__.create(eng, checkfirst=True)
+SourceUnitModel.__table__.create(eng, checkfirst=True)
+SourceUnitRelationModel.__table__.create(eng, checkfirst=True)
 LOCK = threading.Lock()
 
 
@@ -56,4 +58,10 @@ if SLOW:  # harness only: a deterministic, slow, offline fetch so two real HTTP 
     source_fetch.fetch_document = _slow
 app = create_app()
 app.dependency_overrides[get_session] = override
+
+
+@app.get("/__harness/items")   # HARNESS ONLY (never part of the app): lets a browser spec learn stored item ids
+def _harness_items():
+    with LOCK, Session(eng) as s:
+        return [{"id": str(i.id), "external_id": i.external_id} for i in s.query(SourceItemModel).all()]
 uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")

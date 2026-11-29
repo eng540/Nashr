@@ -151,3 +151,46 @@ async def test_file_registration_is_one_document_identity_new_upload_replaces_co
         got = (await c.get(f"/api/source-units/{u.json()['id']}")).json()
         assert got["reference"]["state"] == "source_changed" and got["text"].startswith("النص الأول")      # old text kept, flagged
         r3 = await up("x.txt", "نص مختلف تماما للوثيقة نفسها بعد التحديث"); assert r3.json()["counts"]["UNCHANGED"] == 1
+
+
+@pytest.mark.asyncio
+async def test_list_and_open_source_ok_changed_missing_and_bounds(monkeypatch):
+    app, ix, eng = build(monkeypatch)
+    long_a = "ا" * 1000 + "الطاقة الشمسية تنمو" + "ب" * 1000
+    with Session(eng) as s:
+        it = s.get(SourceItemModel, ix["i_a"]); it.content = long_a; it.content_sha256 = hashlib.sha256(long_a.encode()).hexdigest(); s.commit()
+    async with client(app) as c:
+        a0 = long_a.index("الطاقة"); a1 = a0 + len("الطاقة الشمسية تنمو")
+        mk = lambda item, a, b: c.post("/api/source-units", json={"item_id": str(ix[item]), "unit_type": "fact", "span_start": a, "span_end": b}, headers=H)
+        u1 = (await mk("i_a", a0, a1)).json(); u2 = (await mk("i_b", 0, len(TXT["b"]))).json()
+        r = await c.get("/api/source-units"); d = r.json()
+        assert r.status_code == 200 and len(d["units"]) == 2 and d["truncated"] is False
+        by = {u["id"]: u for u in d["units"]}
+        assert by[u1["id"]]["state"] == "ok" and by[u1["id"]]["source_name"] == "a" and by[u1["id"]]["unit_type"] == "fact"
+        assert (await c.get("/api/source-units", params={"limit": 1})).json()["truncated"] is True
+        assert (await c.get("/api/source-units", params={"limit": 0})).status_code == 422 and (await c.get("/api/source-units", params={"limit": 101})).status_code == 422
+        o = (await c.get(f"/api/source-units/{u1['id']}/source")).json()
+        assert o["state"] == "ok" and o["context"]["span"] == "الطاقة الشمسية تنمو" and o["source_name"] == "a" and o["connector_kind"] == "text"
+        assert len(o["context"]["before"]) == 400 and len(o["context"]["after"]) == 400 and o["context"]["truncated_before"] and o["context"]["truncated_after"]
+        assert o["context"]["before"] + o["context"]["span"] + o["context"]["after"] == long_a[a0 - 400:a1 + 400]
+        o2 = (await c.get(f"/api/source-units/{u2['id']}/source")).json()
+        assert o2["context"]["truncated_before"] is False and o2["context"]["before"] == "" and o2["context"]["truncated_after"] is False
+        with Session(eng) as s:   # source changes: reported, never followed
+            it = s.get(SourceItemModel, ix["i_b"]); it.content = "نص جديد تماما لا يطابق"; it.content_sha256 = "1" * 64; s.commit()
+        o3 = (await c.get(f"/api/source-units/{u2['id']}/source")).json()
+        assert o3["state"] == "source_changed" and o3["context"] is None and o3["saved_text"] == TXT["b"]
+        assert "نص جديد" not in str(o3)
+        assert (await c.get(f"/api/source-units/{uuid4()}/source")).status_code == 404
+        assert (await c.get("/api/source-units/not-a-uuid/source")).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_list_and_open_source_gated(monkeypatch):
+    app, ix, eng = build(monkeypatch, auth=True)
+    async with client(app) as c:
+        assert (await c.get("/api/source-units")).status_code == 401
+        assert (await c.get(f"/api/source-units/{uuid4()}/source")).status_code == 401
+    app, ix, eng = build(monkeypatch)
+    monkeypatch.delenv("NASHR_SOURCE_INGEST_ALLOW_OPEN")
+    async with client(app) as c:
+        assert (await c.get("/api/source-units")).status_code == 503

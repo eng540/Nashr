@@ -121,3 +121,44 @@ async def compose_from_units(session, unit_ids: list[UUID]) -> dict:
         raise UnitError("COMPOSE_NEEDS_TWO_SOURCES")
     return {"mode": "extractive", "source_count": len(regs), "unit_count": len(pieces),
             "answer": " ".join(f"{p['text'].strip()} [{p['n']}]" for p in pieces), "pieces": pieces}
+
+
+CONTEXT_CHARS = 400
+MAX_LIST = 100
+
+
+async def list_units(session, limit: int = MAX_LIST) -> dict:
+    """Newest units first, bounded. Each row carries its reference state so a stale unit is visible in the list."""
+    from sqlalchemy import select
+    from app.infrastructure.database.models import SourceRegistrationModel
+    n = max(1, min(int(limit), MAX_LIST))
+    rows = (await session.execute(select(SourceUnitModel).order_by(SourceUnitModel.created_at.desc(), SourceUnitModel.id).limit(n + 1))).scalars().all()
+    out = []
+    for u in rows[:n]:
+        ref = await reference_of(session, u)
+        reg = await session.get(SourceRegistrationModel, ref.registration_id) if ref.state != "source_missing" else None
+        out.append({"id": str(u.id), "unit_type": u.unit_type, "text": u.text, "state": ref.state,
+                    "source_name": (reg.display_name or reg.locator) if reg is not None else None, "title": ref.title})
+    return {"units": out, "truncated": len(rows) > n, "limit": n}
+
+
+async def open_source(session, unit_id: UUID) -> dict:
+    """Open the unit's source: the reference plus the passage in its surrounding text. The surrounding text is shown
+    only while the source still matches the unit (state ok). A changed or missing source is reported, never followed."""
+    from app.infrastructure.database.models import SourceRegistrationModel
+    u = await session.get(SourceUnitModel, unit_id)
+    if u is None:
+        raise UnitError("UNIT_NOT_FOUND")
+    ref = await reference_of(session, u)
+    reg = await session.get(SourceRegistrationModel, ref.registration_id) if ref.state != "source_missing" else None
+    out = {"unit_id": str(u.id), "state": ref.state, "title": ref.title, "external_id": ref.external_id,
+           "source_name": (reg.display_name or reg.locator) if reg is not None else None,
+           "connector_kind": reg.connector_kind if reg is not None else None,
+           "saved_text": u.text, "span_start": u.span_start, "span_end": u.span_end, "context": None}
+    if ref.state == "ok":
+        item = await session.get(SourceItemModel, u.item_id)
+        c = item.content
+        a, b = max(0, u.span_start - CONTEXT_CHARS), min(len(c), u.span_end + CONTEXT_CHARS)
+        out["context"] = {"before": c[a:u.span_start], "span": c[u.span_start:u.span_end], "after": c[u.span_end:b],
+                          "truncated_before": a > 0, "truncated_after": b < len(c)}
+    return out

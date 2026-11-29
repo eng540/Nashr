@@ -56,6 +56,19 @@ async def create_relation(body: RelationIn, session: AsyncSession = Depends(get_
     return {"id": str(r.id), "kind": r.kind, "cross_source": r.cross_source}
 
 
+@router.get("")
+async def list_units(limit: int = Query(50, ge=1, le=svc.MAX_LIST), session: AsyncSession = Depends(get_session)):
+    return await svc.list_units(session, limit)
+
+
+@router.get("/{unit_id}/source")
+async def open_source(unit_id: UUID, session: AsyncSession = Depends(get_session)):
+    try:
+        return await svc.open_source(session, unit_id)
+    except svc.UnitError as exc:
+        raise _err(exc)
+
+
 @router.get("/compose")
 async def compose(ids: list[UUID] = Query(..., max_length=svc.MAX_COMPOSE_UNITS + 1), session: AsyncSession = Depends(get_session)):
     try:
