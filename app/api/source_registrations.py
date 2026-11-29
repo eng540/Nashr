@@ -16,6 +16,7 @@ from app.api.instagram_connections import mutation_owner, owner
 from app.application import source_fetch
 from app.application.source_connectors import documents, rss, text, webpage
 from app.application.source_connectors.encoding import decode_bytes, sniff_declared
+from app.application import source_sync_db
 from app.application.source_sync_db import sync_registration
 from app.domain import unit_candidates as unit_candidates_mod
 from app.domain import unit_discovery as unit_discovery_mod
@@ -161,11 +162,24 @@ async def _scan_candidates(session, related_threshold, max_candidates, registrat
     return asyncio.ensure_future(asyncio.to_thread(work))
 
 
+def _acquire_or_busy(rid) -> None:
+    if not source_sync_db.try_acquire(rid):
+        raise HTTPException(409, {"code": "SOURCE_BUSY"})
+
+
 @router.post("/{rid}/sync")
 async def sync(rid: UUID, session: AsyncSession = Depends(get_session)):
     row = await _row(session, rid)
     if row.connector_kind not in URL_KINDS:
         raise HTTPException(409, "file sources sync by upload")
+    _acquire_or_busy(row.id)
+    try:
+        return await _do_sync(session, row)
+    finally:
+        source_sync_db.release(row.id)
+
+
+async def _do_sync(session, row):
     def work():
         data, ctype = source_fetch.fetch_document(row.locator)
         if row.connector_kind == "rss":
@@ -189,6 +203,14 @@ async def upload(rid: UUID, file: UploadFile = File(...), charset: str | None = 
     row = await _row(session, rid)
     if row.connector_kind not in FILE_KINDS:
         raise HTTPException(409, "this source syncs by URL")
+    _acquire_or_busy(row.id)
+    try:
+        return await _do_upload(session, row, file, charset)
+    finally:
+        source_sync_db.release(row.id)
+
+
+async def _do_upload(session, row, file, charset):
     data = await file.read(MAX_UPLOAD + 1)
     if len(data) > MAX_UPLOAD:
         raise HTTPException(413, "file exceeds 20 MiB")

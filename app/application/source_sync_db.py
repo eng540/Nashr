@@ -15,6 +15,21 @@ logger = logging.getLogger(__name__)
 MAX_ID_LEN = 500
 
 
+_IN_FLIGHT: set = set()   # registrations being synced by THIS process (single-process guard only)
+
+
+def try_acquire(rid) -> bool:
+    """False if a sync of this registration is already running here. Not a cross-process lock."""
+    if rid in _IN_FLIGHT:
+        return False
+    _IN_FLIGHT.add(rid)
+    return True
+
+
+def release(rid) -> None:
+    _IN_FLIGHT.discard(rid)
+
+
 def stable_external_id(ext: str) -> str:
     """Long identifiers are replaced by a hash (never truncated, so no clamp collisions)."""
     ext = ext.strip()

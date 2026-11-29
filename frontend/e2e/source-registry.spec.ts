@@ -75,3 +75,17 @@ test("file source upload shows server error without crashing", async ({ page }) 
   await page.getByLabel("رفع ملف لـ ملاحظة").setInputFiles({ name: "n.txt", mimeType: "text/plain", buffer: Buffer.from("نص") });
   await expect(page.getByTestId("source-row-t1").getByRole("alert")).toContainText("ترميز النص غير مدعوم أو لم يُحدَّد");
 });
+
+test("busy source (409 SOURCE_BUSY) shows Arabic wait message, not the 'already registered' text", async ({ page }) => {
+  await page.route("**/api/source-registrations**", async (route) => {
+    const req = route.request();
+    if (req.method() === "GET") return route.fulfill({ json: [row({ id: "t1", connector_kind: "text", locator: "note-1", display_name: "ملاحظة" })] });
+    return route.fulfill({ status: 409, json: { detail: { code: "SOURCE_BUSY" } } });
+  });
+  await page.goto("/source-registry");
+  await page.getByLabel("رفع ملف لـ ملاحظة").setInputFiles({ name: "n.txt", mimeType: "text/plain", buffer: Buffer.from("نص") });
+  const alert = page.getByTestId("source-row-t1").getByRole("alert");
+  await expect(alert).toContainText("تجري مزامنة أو رفع لهذا المصدر الآن");
+  await expect(alert).not.toContainText("مسجّل مسبقًا");
+  await expect(alert).not.toContainText("SOURCE_BUSY");
+});

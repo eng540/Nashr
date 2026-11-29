@@ -6,6 +6,7 @@ describe("source registry helpers", () => {
   it("always returns Arabic and never shows backend English or other-page wording", () => {
     expect(errorText(401, { detail: "يلزم تسجيل دخول Nashr لتغيير الربط." })).toContain("الجلسة");
     expect(errorText(403, { detail: "الطلب يجب أن يبدأ من Nashr نفسه." })).toContain("Nashr");
+    expect(errorText(409, { detail: { code: "SOURCE_BUSY" } })).toContain("تجري مزامنة");
     expect(errorText(409, { detail: "this source is already registered" })).toContain("مسجّل مسبقًا");
     expect(errorText(503, { detail: "source ingest is disabled until authentication is configured" })).toContain("المصادقة");
     expect(errorText(422, { detail: { code: "URL_NOT_ALLOWED", message: "english" } })).toContain("http(s)");

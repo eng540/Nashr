@@ -37,7 +37,7 @@ function FindingsList({ d, names }: { d: NonNullable<CandidatesResponse["discove
     <div className="space-y-2" data-testid="findings">
       <h3 className="text-sm font-semibold">أسئلة مرشحة للمراجعة</h3>
       <p role="status" className="text-sm text-slate-500">
-        {d.findings.length === 0 ? "لا توجد أسئلة مرشحة ضمن ما فُحص." : `يعرض ${d.findings.length} من ${d.coverage.findings_found} ضمن ${d.coverage.questions_used} سؤالًا فُحصت فقط. لم تُفحص الإجابات إطلاقًا، فلا يُستنتج أن سؤالًا بلا إجابة.`}
+        {d.findings.length === 0 ? "لا توجد أسئلة مرشحة ضمن ما فُحص." : `يعرض ${d.findings.length} عنصرًا للمراجعة من أصل ${d.coverage.findings_found} عنصرًا (السؤال الواحد قد يظهر مرتين: كسؤال متكرر وكسؤال يحتاج مراجعة)، مستخرجة من ${d.coverage.questions_used} سؤالًا فُحصت فقط. لم تُفحص الإجابات إطلاقًا، فلا يُستنتج أن سؤالًا بلا إجابة.`}
         {d.limits.units_capped || d.limits.questions_capped || d.limits.findings_capped ? " الفحص مقيّد بحدود للحماية، فقد لا يكون شاملًا." : ""}
       </p>
       <ul className="space-y-2">

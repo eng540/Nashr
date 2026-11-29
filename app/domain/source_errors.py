@@ -19,6 +19,7 @@ MESSAGES = {
     "DUPLICATE_ID": "The source contains items with the same identifier.",
     "INVALID_ITEM": "An imported item is missing a stable identifier.",
     "STORAGE_ERROR": "Saving the results failed; nothing was changed.",
+    "SOURCE_BUSY": "A sync or upload of this source is already running; try again when it finishes.",
     "INTERNAL_ERROR": "The sync failed unexpectedly; nothing was changed.",
 }
 

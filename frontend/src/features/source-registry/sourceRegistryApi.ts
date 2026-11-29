@@ -56,6 +56,7 @@ export const CODE_MESSAGES: Record<string, string> = {
   DUPLICATE_ID: "يحتوي المصدر عناصر بالمعرّف نفسه.",
   INVALID_ITEM: "عنصر مستورد بلا معرّف ثابت.",
   STORAGE_ERROR: "فشل حفظ النتائج ولم يتغيّر شيء.",
+  SOURCE_BUSY: "تجري مزامنة أو رفع لهذا المصدر الآن. انتظر حتى تنتهي ثم أعد المحاولة.",
   INTERNAL_ERROR: "فشلت المزامنة بشكل غير متوقع ولم يتغيّر شيء.",
 };
 
