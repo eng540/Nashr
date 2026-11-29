@@ -98,3 +98,41 @@ async def test_media_generation_kill_switch(monkeypatch):
     monkeypatch.setenv("NASHR_MEDIA_GENERATION_DISABLED", "true")
     with pytest.raises(MediaGenerationDisabledError):
         ensure_media_generation_enabled()
+
+
+@pytest.mark.anyio
+async def test_login_rate_limit_and_non_ascii_guess(monkeypatch):
+    async with _make_client(monkeypatch, NASHR_AUTH_PASSWORD="secret-pw") as client:
+        auth_module._login_failures.clear()
+        h = {"x-forwarded-for": "203.0.113.7"}
+        r = await client.post("/api/auth/login", data={"username": "admin", "password": "كلمة-خاطئة"}, headers=h)
+        assert r.status_code == 401                                   # Arabic guess: refused, not a 500
+        for _ in range(auth_module.LOGIN_MAX_FAILURES_PER_CLIENT - 1):
+            assert (await client.post("/api/auth/login", data={"username": "admin", "password": "x"}, headers=h)).status_code == 401
+        r = await client.post("/api/auth/login", data={"username": "admin", "password": "secret-pw"}, headers=h)
+        assert r.status_code == 429 and int(r.headers["retry-after"]) >= 1   # locked even for the right password
+        assert "nashr_session" not in r.headers.get("set-cookie", "")
+        other = {"x-forwarded-for": "198.51.100.9"}
+        ok = await client.post("/api/auth/login", data={"username": "admin", "password": "secret-pw"}, headers=other, follow_redirects=False)
+        assert ok.status_code == 303                                   # another client is not locked
+
+
+@pytest.mark.anyio
+async def test_login_global_limit_survives_spoofed_forwarded_addresses(monkeypatch):
+    async with _make_client(monkeypatch, NASHR_AUTH_PASSWORD="secret-pw") as client:
+        auth_module._login_failures.clear()
+        for i in range(auth_module.LOGIN_MAX_FAILURES_GLOBAL):
+            await client.post("/api/auth/login", data={"username": "a", "password": "x"}, headers={"x-forwarded-for": f"10.0.0.{i}"})
+        r = await client.post("/api/auth/login", data={"username": "admin", "password": "secret-pw"}, headers={"x-forwarded-for": "10.9.9.9"})
+        assert r.status_code == 429
+
+
+@pytest.mark.anyio
+async def test_login_window_expires(monkeypatch):
+    async with _make_client(monkeypatch, NASHR_AUTH_PASSWORD="secret-pw") as client:
+        auth_module._login_failures.clear()
+        h = {"x-forwarded-for": "203.0.113.8"}
+        for _ in range(auth_module.LOGIN_MAX_FAILURES_PER_CLIENT):
+            await client.post("/api/auth/login", data={"username": "a", "password": "x"}, headers=h)
+        assert auth_module._login_blocked("203.0.113.8", __import__("time").time()) > 0
+        assert auth_module._login_blocked("203.0.113.8", __import__("time").time() + auth_module.LOGIN_WINDOW_SECONDS + 1) == 0

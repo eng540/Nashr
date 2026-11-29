@@ -98,7 +98,53 @@ def verify_token(token: str | None) -> bool:
 def _credentials_valid(username: str, password: str) -> bool:
     expected_user = os.getenv("NASHR_AUTH_USERNAME", "admin")
     expected_password = os.getenv("NASHR_AUTH_PASSWORD", "")
-    return hmac.compare_digest(username, expected_user) and hmac.compare_digest(password, expected_password)
+    # bytes: compare_digest raises TypeError on non-ASCII str, which would turn an Arabic guess into a 500
+    u_ok = hmac.compare_digest(username.encode("utf-8"), expected_user.encode("utf-8"))
+    p_ok = hmac.compare_digest(password.encode("utf-8"), expected_password.encode("utf-8"))
+    return u_ok and p_ok
+
+
+# Login failure limiter (in memory, per process, reset on restart). A single shared password has no per-user lockout,
+# so failures are counted per client key (first X-Forwarded-For hop, else the socket peer) AND globally, because a
+# client can spoof its forwarded address. Tradeoff: an attacker can lock the owner out for LOGIN_LOCK_SECONDS.
+LOGIN_WINDOW_SECONDS = 600
+LOGIN_MAX_FAILURES_PER_CLIENT = 5
+LOGIN_MAX_FAILURES_GLOBAL = 30
+_login_failures: dict[str, list[float]] = {}
+
+
+def _client_key(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    return (fwd or (request.client.host if request.client else "unknown"))[:64]
+
+
+def _recent(key: str, now: float) -> list[float]:
+    kept = [t for t in _login_failures.get(key, []) if now - t < LOGIN_WINDOW_SECONDS]
+    if kept:
+        _login_failures[key] = kept
+    else:
+        _login_failures.pop(key, None)
+    return kept
+
+
+def _login_blocked(key: str, now: float) -> int:
+    """Seconds until the oldest counted failure leaves the window, or 0 when login is allowed."""
+    for k, limit in ((key, LOGIN_MAX_FAILURES_PER_CLIENT), ("*", LOGIN_MAX_FAILURES_GLOBAL)):
+        recent = _recent(k, now)
+        if len(recent) >= limit:
+            return max(1, int(LOGIN_WINDOW_SECONDS - (now - recent[0])))
+    return 0
+
+
+def _record_login_failure(key: str, now: float) -> None:
+    for k in (key, "*"):
+        _login_failures.setdefault(k, []).append(now)
+    if len(_login_failures) > 1000:   # bound memory against spoofed keys
+        for k in [k for k in list(_login_failures) if k != "*" and not _recent(k, now)]:
+            _login_failures.pop(k, None)
+        if len(_login_failures) > 1000:
+            for k in [k for k in _login_failures if k != "*"][:500]:
+                _login_failures.pop(k, None)
 
 
 def _set_session_cookie(response: Response, username: str) -> None:
@@ -160,7 +206,15 @@ async def login(request: Request) -> Response:
     form = await request.form()
     username = str(form.get("username", ""))
     password = str(form.get("password", ""))
+    key, now = _client_key(request), time.time()
+    wait = _login_blocked(key, now)
+    if wait:
+        return HTMLResponse(
+            LOGIN_PAGE_HTML.replace("__ERROR__", '<p class="error">محاولات كثيرة فاشلة. حاول لاحقًا.</p>'),
+            status_code=429, headers={"Retry-After": str(wait)},
+        )
     if not _credentials_valid(username, password):
+        _record_login_failure(key, now)
         return HTMLResponse(
             LOGIN_PAGE_HTML.replace("__ERROR__", '<p class="error">بيانات الدخول غير صحيحة.</p>'),
             status_code=401,
