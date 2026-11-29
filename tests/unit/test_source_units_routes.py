@@ -28,6 +28,8 @@ class Shim:
         with self.l: self.s.commit()
     async def rollback(self):
         with self.l: self.s.rollback()
+    async def refresh(self, o):
+        with self.l: self.s.refresh(o)
 
 
 def build(monkeypatch, auth=False):
@@ -124,3 +126,28 @@ async def test_unit_routes_are_gated(monkeypatch):
         r = await c.post("/api/source-units", json={"item_id": str(ix["i_a"]), "unit_type": "fact", "span_start": 0, "span_end": 3})
         assert r.status_code == 403
         assert (await c.get(f"/api/source-units/{uuid4()}")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_file_registration_is_one_document_identity_new_upload_replaces_content_and_stales_units(monkeypatch):
+    """Existing behavior, pinned (not changed): for file kinds the item identity is the registration locator, the uploaded
+    filename is ignored. A second upload under another filename is a new VERSION of the same document (UPDATED), not a second
+    item, and units saved on the old text report source_changed instead of silently following."""
+    app, ix, eng = build(monkeypatch)
+    async with client(app) as c:
+        reg = (await c.post("/api/source-registrations", json={"connector_kind": "text", "locator": "doc-1", "display_name": "d"}, headers=H)).json()
+        up = lambda name, body: c.post(f"/api/source-registrations/{reg['id']}/upload", files={"file": (name, body.encode(), "text/plain")}, headers=H)
+        r1 = await up("first.txt", "النص الأول للوثيقة الاولى هنا"); assert r1.status_code == 200 and r1.json()["counts"]["NEW"] == 1
+        with Session(eng) as s:
+            from sqlalchemy import select
+            item_id = s.execute(select(SourceItemModel.id).where(SourceItemModel.external_id.like("%doc-1%"))).scalar()
+        assert item_id is not None
+        u = await c.post("/api/source-units", json={"item_id": str(item_id), "unit_type": "fact", "span_start": 0, "span_end": 10}, headers=H); assert u.status_code == 201
+        r2 = await up("completely-different-name.txt", "نص مختلف تماما للوثيقة نفسها بعد التحديث"); assert r2.status_code == 200
+        assert r2.json()["counts"]["UPDATED"] == 1 and r2.json()["counts"]["NEW"] == 0
+        with Session(eng) as s:
+            rows = s.execute(select(SourceItemModel).where(SourceItemModel.external_id.like("%doc-1%"))).scalars().all()
+            assert len(rows) == 1 and rows[0].id == item_id and rows[0].content.startswith("نص مختلف")
+        got = (await c.get(f"/api/source-units/{u.json()['id']}")).json()
+        assert got["reference"]["state"] == "source_changed" and got["text"].startswith("النص الأول")      # old text kept, flagged
+        r3 = await up("x.txt", "نص مختلف تماما للوثيقة نفسها بعد التحديث"); assert r3.json()["counts"]["UNCHANGED"] == 1
