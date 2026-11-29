@@ -114,10 +114,21 @@ async def unit_candidates(related_threshold: float = Query(unit_candidates_mod.D
     if _candidate_jobs >= MAX_CANDIDATE_JOBS:
         raise HTTPException(429, "a candidate scan is already running; try again shortly")
     _candidate_jobs += 1
+    handed_off = False
     try:
-        return await _scan_candidates(session, related_threshold, max_candidates, registration_id)
+        fut = await _scan_candidates(session, related_threshold, max_candidates, registration_id)
+        handed_off = True  # from here the slot belongs to the worker thread, not to this request
+
+        def release(f: "asyncio.Future") -> None:
+            global _candidate_jobs
+            _candidate_jobs -= 1
+            if not f.cancelled():
+                f.exception()  # retrieve it so an abandoned (cancelled-request) failure is never "never retrieved"
+        fut.add_done_callback(release)
+        return await asyncio.shield(fut)  # a cancelled request leaves the worker running and its slot held
     finally:
-        _candidate_jobs -= 1
+        if not handed_off:
+            _candidate_jobs -= 1
 
 
 async def _scan_candidates(session, related_threshold, max_candidates, registration_id):
@@ -135,14 +146,14 @@ async def _scan_candidates(session, related_threshold, max_candidates, registrat
 
     def work():
         units, prov = unit_candidates_mod.build_units(stored)
-        return unit_candidates_mod.find_candidates(units, prov, related_threshold=related_threshold,
-                                                   max_candidates=max_candidates)
-    result = await asyncio.to_thread(work)
-    result["limits"]["items_capped"] = items_truncated
-    result["limits"]["max_items"] = MAX_CANDIDATE_ITEMS
-    result["coverage"]["items_loaded"] = len(rows)
-    result["truncated"] = result["truncated"] or items_truncated
-    return result
+        result = unit_candidates_mod.find_candidates(units, prov, related_threshold=related_threshold,
+                                                     max_candidates=max_candidates)
+        result["limits"]["items_capped"] = items_truncated
+        result["limits"]["max_items"] = MAX_CANDIDATE_ITEMS
+        result["coverage"]["items_loaded"] = len(rows)
+        result["truncated"] = result["truncated"] or items_truncated
+        return result
+    return asyncio.ensure_future(asyncio.to_thread(work))
 
 
 @router.post("/{rid}/sync")

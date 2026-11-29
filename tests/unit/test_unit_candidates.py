@@ -337,11 +337,11 @@ def test_coverage_counts_are_about_examined_pairs_not_all_possible():
 
 
 @pytest.mark.asyncio
-async def test_job_slot_is_released_on_failure_and_on_cancellation(seeded, monkeypatch):
+async def test_slot_released_on_failure_and_held_by_orphaned_worker_until_it_finishes(seeded, monkeypatch):
     import asyncio
     import threading
     from app.api import source_registrations as api
-    monkeypatch.setattr(api, "MAX_CANDIDATE_JOBS", 1)
+    monkeypatch.setattr(api, "MAX_CANDIDATE_JOBS", 2)
     eng, _ = seeded
     real = api.unit_candidates_mod.find_candidates
     ac, s = await _client(eng, monkeypatch)
@@ -349,22 +349,58 @@ async def test_job_slot_is_released_on_failure_and_on_cancellation(seeded, monke
         monkeypatch.setattr(api.unit_candidates_mod, "find_candidates", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
         with pytest.raises(RuntimeError):
             await ac.get("/api/source-registrations/candidates")
-        assert api._candidate_jobs == 0
-        gate, started = threading.Event(), threading.Event()
+        assert api._candidate_jobs == 0                        # failure releases the slot
+        gate, running = threading.Event(), []
         def slow(*a, **k):
-            started.set(); gate.wait(5); return real(*a, **k)
+            running.append(1); gate.wait(10); return real(*a, **k)
         monkeypatch.setattr(api.unit_candidates_mod, "find_candidates", slow)
-        task = asyncio.create_task(ac.get("/api/source-registrations/candidates"))
-        for _ in range(100):
-            if started.is_set():
+        tasks = [asyncio.create_task(ac.get("/api/source-registrations/candidates")) for _ in range(2)]
+        for _ in range(150):
+            if len(running) == 2:
                 break
             await asyncio.sleep(0.02)
+        assert len(running) == 2
+        for t_ in tasks:
+            t_.cancel()                                        # both requests are abandoned...
+        for t_ in tasks:
+            with pytest.raises(asyncio.CancelledError):
+                await t_
+        assert api._candidate_jobs == 2                        # ...but both CPU workers still run: slots stay held
+        flood = await asyncio.gather(*[ac.get("/api/source-registrations/candidates") for _ in range(10)])
+        assert [r.status_code for r in flood] == [429] * 10    # no new admission while orphans run
+        assert len(running) == 2                               # and no extra worker was started
+        gate.set()
+        for _ in range(150):
+            if api._candidate_jobs == 0:
+                break
+            await asyncio.sleep(0.02)
+        assert api._candidate_jobs == 0                        # released only when the workers really finished
+        monkeypatch.setattr(api.unit_candidates_mod, "find_candidates", real)
+        assert (await ac.get("/api/source-registrations/candidates")).status_code == 200   # recovery
+    s.close()
+
+
+@pytest.mark.asyncio
+async def test_cancel_before_worker_starts_releases_slot(seeded, monkeypatch):
+    import asyncio
+    from app.api import source_registrations as api
+    monkeypatch.setattr(api, "MAX_CANDIDATE_JOBS", 1)
+    eng, _ = seeded
+    ac, s = await _client(eng, monkeypatch)
+
+    class Hang(_SyncAsAsync):
+        async def execute(self, stmt):
+            await asyncio.sleep(30)
+    from app.infrastructure.database.session import get_session
+    ac.__dict__  # noqa
+    app = ac._transport.app
+    app.dependency_overrides[get_session] = lambda: Hang(s)
+    async with ac:
+        task = asyncio.create_task(ac.get("/api/source-registrations/candidates"))
+        await asyncio.sleep(0.2)
+        assert api._candidate_jobs == 1
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        gate.set()
-        await asyncio.sleep(0.2)
-        assert api._candidate_jobs == 0
-        monkeypatch.setattr(api.unit_candidates_mod, "find_candidates", real)
-        assert (await ac.get("/api/source-registrations/candidates")).status_code == 200
+        assert api._candidate_jobs == 0                        # no worker was ever started: slot returned at once
     s.close()
