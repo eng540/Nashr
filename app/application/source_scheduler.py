@@ -1,7 +1,7 @@
-"""Scheduled sync of registered URL sources (phase 1). Logic only: NOT wired into app startup.
+"""Scheduled sync of registered URL sources (phase 1). Logic plus a default-off runner hook.
 
 Nothing here runs by itself. `run_due` is a bounded, sequential tick that a runner may call; the
-runner is disabled unless NASHR_SOURCE_SCHEDULER=1; the startup hook is wired in app/main.py lifespan (runner_lifespan, default off) (enabling it in
+runner is disabled unless NASHR_SOURCE_SCHEDULER=1; the startup hook is wired in app/main.py lifespan (runner_lifespan, default off). Enabling it in
 production is a separate, user-gated change). There is no per-source interval column (adding one
 needs a migration), so one global interval applies with failure backoff.
 Only active rss/web registrations are synced. File sources sync by upload and are never fetched.
