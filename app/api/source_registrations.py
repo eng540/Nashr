@@ -3,12 +3,16 @@ import asyncio
 import os
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.auth import auth_enabled
+from app.api.frontend import frontend_index_response
+from app.api.instagram_connections import mutation_owner, owner
 from app.application import source_fetch
 from app.application.source_connectors import documents, rss, text, webpage
 from app.application.source_connectors.encoding import decode_bytes, sniff_declared
@@ -17,14 +21,20 @@ from app.domain.source_errors import SourceError, user_message
 from app.infrastructure.database.models import SourceItemModel, SourceRegistrationModel
 from app.infrastructure.database.session import get_session
 
-def require_gate_or_explicit_open() -> None:
-    """Fail closed: source ingest needs the auth gate configured. Only an explicit
-    isolated-test opt-in (NASHR_SOURCE_INGEST_ALLOW_OPEN=1) runs it ungated."""
-    if os.getenv("NASHR_AUTH_PASSWORD"):
+def require_gate_or_explicit_open(request: Request) -> None:
+    """Fail closed. With auth configured, reuse the deployment's owner checks: a valid
+    session for reads, and a valid session plus same-origin proof for mutations (CSRF).
+    Without auth, only an explicit isolated-test opt-in (NASHR_SOURCE_INGEST_ALLOW_OPEN=1,
+    ignored on production-like platforms) lets the routes run."""
+    if auth_enabled():
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            owner(request)
+        else:
+            mutation_owner(request)
         return
     production_like = bool(os.getenv("RAILWAY_ENVIRONMENT")) or os.getenv("NASHR_ENV", "").lower() in ("production", "prod")
     if os.getenv("NASHR_SOURCE_INGEST_ALLOW_OPEN") == "1" and not production_like:
-        return  # explicit isolated-test opt-in; ignored on production-like platforms
+        return  # explicit isolated-test opt-in
     raise HTTPException(503, "source ingest is disabled until authentication is configured")
 
 
@@ -129,3 +139,11 @@ async def upload(rid: UUID, file: UploadFile = File(...), charset: str | None = 
     counts = await sync_registration(session, row, fetch)
     await session.refresh(row)
     return {"counts": counts, **_out(row)}
+
+
+page_router = APIRouter()
+
+
+@page_router.get("/source-registry", include_in_schema=False)
+async def source_registry_page():
+    return frontend_index_response() or HTMLResponse("<h1>Source registry bundle unavailable</h1>")

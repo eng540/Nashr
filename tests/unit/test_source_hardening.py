@@ -167,6 +167,12 @@ async def test_long_external_id_hashed_not_clamped():
     assert c["NEW"] == 2 and len({m.external_id for m in s.added}) == 2
 
 
+class _Req:
+    method = "GET"
+    cookies: dict = {}
+    headers: dict = {}
+
+
 # ---- API fails closed without auth
 @pytest.mark.asyncio
 async def test_api_fails_closed_without_auth(monkeypatch):
@@ -185,7 +191,10 @@ async def test_api_fails_closed_without_auth(monkeypatch):
             r = await getattr(ac, method)(path)
             assert r.status_code == 503, (method, r.status_code)
     monkeypatch.setenv("NASHR_AUTH_PASSWORD", "x")
-    assert api.require_gate_or_explicit_open() is None
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as e:  # password set but no valid session: still refused
+        api.require_gate_or_explicit_open(_Req())
+    assert e.value.status_code == 401
 
 
 @pytest.mark.asyncio
@@ -261,6 +270,11 @@ async def test_api_under_real_middleware(monkeypatch):
         assert ok.status_code == 303
         r = await ac.get("/api/source-registrations", headers=h)
         assert r.status_code == 200 and r.json() == []
+        # mutations need same-origin proof even with a valid session (CSRF)
+        body = {"connector_kind": "ftp", "locator": "x"}  # rejected by validation AFTER the gate
+        assert (await ac.post("/api/source-registrations", json=body)).status_code == 403
+        assert (await ac.post("/api/source-registrations", json=body, headers={"origin": "https://evil.example"})).status_code == 403
+        assert (await ac.post("/api/source-registrations", json=body, headers={"origin": "https://t"})).status_code == 422
 
 
 @pytest.mark.asyncio
@@ -269,15 +283,15 @@ async def test_open_flag_ignored_on_production_like_platform(monkeypatch):
     from fastapi import HTTPException
     monkeypatch.delenv("NASHR_AUTH_PASSWORD", raising=False)
     monkeypatch.setenv("NASHR_SOURCE_INGEST_ALLOW_OPEN", "1")
-    assert api.require_gate_or_explicit_open() is None            # isolated test mode
+    assert api.require_gate_or_explicit_open(_Req()) is None            # isolated test mode
     monkeypatch.setenv("RAILWAY_ENVIRONMENT", "production")
     with pytest.raises(HTTPException) as e:
-        api.require_gate_or_explicit_open()
+        api.require_gate_or_explicit_open(_Req())
     assert e.value.status_code == 503
     monkeypatch.delenv("RAILWAY_ENVIRONMENT")
     monkeypatch.setenv("NASHR_ENV", "production")
     with pytest.raises(HTTPException):
-        api.require_gate_or_explicit_open()
+        api.require_gate_or_explicit_open(_Req())
 
 
 def test_rss_header_charset_cp1256():
