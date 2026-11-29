@@ -12,7 +12,8 @@ MAX_RATIO = 200
 
 
 def check_zip_safe(data: bytes) -> None:
-    """Reject archive bombs from header metadata before reading any member."""
+    """Reject archive bombs. Header sizes are untrusted, so every member is
+    actually decompressed in bounded chunks and the real byte count is capped."""
     try:
         z = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
@@ -20,11 +21,25 @@ def check_zip_safe(data: bytes) -> None:
     infos = z.infolist()
     if len(infos) > MAX_ENTRIES:
         raise ValueError("archive has too many entries")
-    total = sum(i.file_size for i in infos)
-    if total > MAX_UNCOMPRESSED:
+    if sum(i.file_size for i in infos) > MAX_UNCOMPRESSED:  # cheap early reject
         raise ValueError("archive uncompressed size exceeds cap")
-    if len(data) and total / len(data) > MAX_RATIO:
-        raise ValueError("archive compression ratio too high")
+    total = 0
+    try:
+        for info in infos:
+            if info.is_dir():
+                continue
+            with z.open(info) as f:
+                while True:
+                    chunk = f.read(65536)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_UNCOMPRESSED:
+                        raise ValueError("archive uncompressed size exceeds cap")
+                    if total > MAX_RATIO * max(len(data), 1):
+                        raise ValueError("archive compression ratio too high")
+    except (zipfile.BadZipFile, EOFError, OSError, NotImplementedError) as exc:
+        raise ValueError(f"unreadable archive: {exc}") from exc
 
 
 def _item(ext_id, title, text, mime):

@@ -57,3 +57,55 @@ def test_resolve_public_rejects_private(monkeypatch):
     for u in ("http://127.0.0.1/x", "http://169.254.169.254/", "ftp://example.org/", "file:///etc/passwd", "http://[::1]/"):
         with pytest.raises(ValueError):
             source_fetch.resolve_public(u)
+
+
+def _forge_sizes(raw: bytes, fake: int) -> bytes:
+    """Rewrite uncompressed-size fields in local and central headers to a small lie."""
+    import struct
+    b = bytearray(raw)
+    i = 0
+    while True:
+        i = b.find(b"PK\x03\x04", i)
+        if i < 0:
+            break
+        struct.pack_into("<I", b, i + 22, fake)
+        i += 4
+    i = 0
+    while True:
+        i = b.find(b"PK\x01\x02", i)
+        if i < 0:
+            break
+        struct.pack_into("<I", b, i + 24, fake)
+        i += 4
+    return bytes(b)
+
+
+def test_zip_bomb_with_forged_header_sizes_rejected():
+    import io, zipfile
+    import pytest
+    from app.application.source_connectors import documents
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("a.xhtml", "<p>" + "a" * 60_000_000 + "</p>")
+    forged = _forge_sizes(buf.getvalue(), 100)
+    assert sum(i.file_size for i in zipfile.ZipFile(io.BytesIO(forged)).infolist()) == 100  # header lies
+    with pytest.raises(ValueError):
+        documents.import_epub("b", forged)
+    with pytest.raises(ValueError):
+        documents.import_docx("d", forged)
+
+
+def test_benign_epub_and_many_entries():
+    import io, zipfile
+    import pytest
+    from app.application.source_connectors import documents
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("c1.xhtml", "<html><title>فصل</title><body><p>نص عربي عادي هنا</p></body></html>")
+    assert documents.import_epub("ok", buf.getvalue())
+    buf2 = io.BytesIO()
+    with zipfile.ZipFile(buf2, "w") as z:
+        for n in range(2100):
+            z.writestr(f"f{n}.txt", "x")
+    with pytest.raises(ValueError):
+        documents.import_epub("many", buf2.getvalue())
