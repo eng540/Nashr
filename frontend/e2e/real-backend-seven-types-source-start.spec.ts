@@ -48,7 +48,7 @@ test("seven unit types through the UI, then source-start shows the saved snapsho
 
   const start = p.getByTestId("source-start");
   await start.getByLabel("أو ابدأ من مصدر محفوظ").selectOption({ label: "وثيقة الأنواع (تجريبية)" });
-  await expect(start).toContainText("كما هي محفوظة الآن");
+  await expect(start).toContainText("لا يُرسل شيء خارج Nashr حاليًا");
   await start.getByRole("button", { name: "اقترح من المصدر" }).click();
   const seed = p.getByTestId("source-seed");
   await expect(seed).toContainText("وثيقة الأنواع");
@@ -63,6 +63,13 @@ test("seven unit types through the UI, then source-start shows the saved snapsho
   await start.getByRole("button", { name: "اقترح من المصدر" }).click();
   await expect(p.getByTestId("source-seed")).toContainText("جملة رقم سبعة");
   await expect(p.getByTestId("source-seed")).not.toContainText("نص مختلف");
+  // changing the source choice clears the previous results, so they cannot be read as belonging to another source
+  await start.getByLabel("أو ابدأ من مصدر محفوظ").selectOption("");
+  await expect(p.getByTestId("topic-results")).toHaveCount(0);
+  await expect(p.getByTestId("source-seed")).toHaveCount(0);
+  await start.getByLabel("أو ابدأ من مصدر محفوظ").selectOption({ label: "وثيقة الأنواع (تجريبية)" });
+  await start.getByRole("button", { name: "اقترح من المصدر" }).click();
+  await expect(p.getByTestId("source-seed")).toContainText("جملة رقم سبعة");
   await p.getByTestId("source-seed").scrollIntoViewIfNeeded();
   await p.screenshot({ path: "/downloads/nashr-review/ui/real-source-start-390.png" });
   await p.getByTestId("unit-card").first().scrollIntoViewIfNeeded();

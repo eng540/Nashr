@@ -30,21 +30,21 @@ export function TopicStartPanel({ registrations = [] }: { registrations?: Source
       <h2 id="topic-start-title" className="text-base font-semibold">البدء من موضوع</h2>
       <p className="text-sm text-slate-600">اكتب موضوعًا لاقتراح خمسة أسئلة أو فرص مع مصادر خارجية. الاقتراحات للمراجعة فقط، والمصادر لم يتحقق منها Nashr.</p>
       <label htmlFor="topic-input" className="block text-sm">الموضوع</label>
-      <input id="topic-input" value={topic} maxLength={MAX_TOPIC} onChange={(e) => setTopic(e.target.value)} className="w-full rounded-lg border px-3 py-2 text-sm" />
+      <input id="topic-input" value={topic} maxLength={MAX_TOPIC} onChange={(e) => { setTopic(e.target.value); run.reset(); }} className="w-full rounded-lg border px-3 py-2 text-sm" />
       <button type="button" disabled={topic.trim().length === 0 || run.isPending} onClick={() => run.mutate("topic")} className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
         {run.isPending ? "جارٍ البحث..." : "اقترح فرصًا"}
       </button>
       {registrations.length > 0 ? (
         <div className="space-y-2 border-t pt-3" data-testid="source-start">
           <label htmlFor="source-start-select" className="block text-sm">أو ابدأ من مصدر محفوظ</label>
-          <select id="source-start-select" value={regId} onChange={(e) => setRegId(e.target.value)} className="w-full rounded-lg border bg-white px-3 py-2 text-sm">
+          <select id="source-start-select" value={regId} onChange={(e) => { setRegId(e.target.value); run.reset(); }} className="w-full rounded-lg border bg-white px-3 py-2 text-sm">
             <option value="">اختر مصدرًا</option>
             {registrations.map((r) => <option key={r.id} value={r.id}>{r.display_name}</option>)}
           </select>
           <button type="button" disabled={!regId || run.isPending} onClick={() => run.mutate("source")} className="rounded-lg border px-4 py-2 text-sm font-semibold disabled:opacity-50">
             اقترح من المصدر
           </button>
-          <p className="text-xs text-slate-500">يُرسل إلى المزود مقتطف قصير من وحدات هذا المصدر كما هي محفوظة الآن، حتى لو تغيّر المصدر الأصلي بعد ذلك. نص المقتطف بيانات وليس تعليمات.</p>
+          <p className="text-xs text-slate-500">لا يُرسل شيء خارج Nashr حاليًا. إذا فُعّل مزود لاحقًا فسيتلقى مقتطفًا قصيرًا من وحدات هذا المصدر كما هي محفوظة الآن، حتى لو تغيّر المصدر الأصلي بعد ذلك. نص المقتطف بيانات وليس تعليمات.</p>
         </div>
       ) : null}
       {run.isError ? <p role="alert" className="text-sm text-rose-700">{(run.error as Error).message}</p> : null}
