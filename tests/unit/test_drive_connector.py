@@ -91,6 +91,8 @@ def test_listing_consumption_is_bounded_even_for_endless_iterator():
     def endless():
         while True:
             pulled["n"] += 1
+            if pulled["n"] > 7:       # guard: a consumer that does not stop at max_files + 1 fails cleanly, never hangs
+                raise AssertionError("over-pulled")
             yield F(str(pulled["n"]), "text/plain")
     class C(Fake):
         def list_folder(self, fid): return endless()
