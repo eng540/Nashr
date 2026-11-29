@@ -57,3 +57,52 @@ async def test_padded_question_http_blocker_small(monkeypatch):
     async with client(app) as c:
         r = await c.post("/api/discovery/topic-start", json={"topic": "t"}, headers=H)
         assert r.status_code == 200 and r.json()["status"] == "blocked" and len(r.content) < 1000
+
+
+@pytest.mark.asyncio
+async def test_source_start_seed_is_bounded_visible_and_gated(monkeypatch):
+    from app.application.topic_discovery import MAX_TEXT, SEED_UNITS, build_source_seed
+    app, ix, eng = build(monkeypatch)
+    got = {}
+
+    class Spy(Fake):
+        async def opportunities(self, topic):
+            got["topic"] = topic
+            return await super().opportunities(topic)
+    app.dependency_overrides[get_provider] = lambda: Spy(_ops())
+    async with client(app) as c:
+        reg = (await c.post("/api/source-registrations", json={"connector_kind": "text", "locator": "s1", "display_name": "مصدر الطاقة"}, headers=H)).json()
+        r = await c.post("/api/discovery/source-start", json={"registration_id": reg["id"]}, headers=H)
+        assert r.json()["blocker"]["code"] == "source_has_no_units" and "topic" not in got        # no units: provider never called
+        r = await c.post("/api/discovery/source-start", json={"registration_id": "00000000-0000-0000-0000-000000000000"}, headers=H)
+        assert r.json()["blocker"]["code"] == "source_not_found"
+    seed = build_source_seed("ع" * 400, ["ا" * 500] * 9)
+    assert len(seed) <= MAX_TEXT and seed.count("|") == SEED_UNITS - 1
+    assert build_source_seed("t", ["  a \n b  "]) == "t: a b" and build_source_seed("t", ["", "  "]) == ""
+
+
+@pytest.mark.asyncio
+async def test_source_start_uses_only_that_sources_newest_units_and_returns_seed(monkeypatch):
+    app, ix, eng = build(monkeypatch)
+    got = {}
+
+    class Spy(Fake):
+        async def opportunities(self, topic):
+            got["topic"] = topic
+            return await super().opportunities(topic)
+    app.dependency_overrides[get_provider] = lambda: Spy(_ops())
+    from sqlalchemy.orm import Session
+    from app.infrastructure.database.models import SourceItemModel
+    async with client(app) as c:
+        with Session(eng) as s:
+            reg_a = s.get(SourceItemModel, ix["i_a"]).registration_id
+            reg_b = s.get(SourceItemModel, ix["i_b"]).registration_id
+            text_a, text_b = s.get(SourceItemModel, ix["i_a"]).content, s.get(SourceItemModel, ix["i_b"]).content
+        assert reg_a != reg_b
+        await c.post("/api/source-units", json={"item_id": str(ix["i_a"]), "unit_type": "fact", "span_start": 0, "span_end": 6}, headers=H)
+        await c.post("/api/source-units", json={"item_id": str(ix["i_b"]), "unit_type": "fact", "span_start": 0, "span_end": 6}, headers=H)
+        r = await c.post("/api/discovery/source-start", json={"registration_id": str(reg_a)}, headers=H)
+        j = r.json()
+        assert j["status"] == "ok" and j["seed"] == got["topic"]
+        assert text_a[:6] != text_b[:6]
+        assert text_a[:6] in j["seed"] and text_b[:6] not in j["seed"]

@@ -102,3 +102,21 @@ async def discover_topic(provider: OpportunityProvider | None, topic: str, *, ti
     return {"status": "ok", "blocker": None, "review_only": True, "sources_verified": False,
             "opportunities": [{"question": o.question, "rationale": o.rationale,
                                "sources": [{"title": s.title, "url": s.url} for s in o.sources]} for o in items]}
+
+
+SEED_UNITS = 5
+SEED_UNIT_CHARS = 80
+
+
+def build_source_seed(title: str, unit_texts: list[str]) -> str:
+    """A bounded topic string from a stored source: its name plus the start of its newest saved units.
+    This is the ONLY stored content that a source-start would hand a provider; it is shown to the user in the answer.
+    Whitespace is collapsed; the result never exceeds MAX_TEXT code points."""
+    parts = []
+    for t in unit_texts[:SEED_UNITS]:
+        c = " ".join((t or "").split())[:SEED_UNIT_CHARS]
+        if c:
+            parts.append(c)
+    head = " ".join((title or "").split())[:100]
+    seed = f"{head}: " + " | ".join(parts) if parts else ""
+    return seed[:MAX_TEXT]
