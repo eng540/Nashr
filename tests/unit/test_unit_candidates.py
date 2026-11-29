@@ -288,3 +288,33 @@ async def test_cpu_work_runs_off_the_event_loop_thread(seeded, monkeypatch):
         r = await ac.get("/api/source-registrations/candidates")
     s.close()
     assert r.status_code == 200 and seen["thread"] is not threading.main_thread()
+
+
+@pytest.mark.asyncio
+async def test_expensive_scans_are_not_queued_beyond_the_job_limit(seeded, monkeypatch):
+    import asyncio
+    import threading
+    from app.api import source_registrations as api
+    gate, started = threading.Event(), threading.Event()
+    real = api.unit_candidates_mod.find_candidates
+
+    def slow(*a, **k):
+        started.set(); gate.wait(5)
+        return real(*a, **k)
+    monkeypatch.setattr(api.unit_candidates_mod, "find_candidates", slow)
+    monkeypatch.setattr(api, "MAX_CANDIDATE_JOBS", 1)
+    eng, _ = seeded
+    ac, s = await _client(eng, monkeypatch)
+    async with ac:
+        first = asyncio.create_task(ac.get("/api/source-registrations/candidates"))
+        for _ in range(100):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.02)
+        second = await ac.get("/api/source-registrations/candidates")
+        gate.set()
+        r1 = await first
+        third = await ac.get("/api/source-registrations/candidates")   # slot released afterwards
+    s.close()
+    assert second.status_code == 429 and r1.status_code == 200 and third.status_code == 200
+    assert api._candidate_jobs == 0

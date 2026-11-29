@@ -44,11 +44,11 @@ function CandidatesPanel({ names }: { names: Record<string, string> }) {
       {q.data ? (
         <div className="space-y-3">
           <p role="status" className="text-sm text-slate-500">
-            {q.data.candidates.length === 0 ? "لا توجد مرشحات بين المصادر الحالية." : `يعرض ${q.data.candidates.length} مرشحًا من ${q.data.coverage.candidates_found} وُجدت في ${q.data.unit_count} جملة.`}
+            {q.data.candidates.length === 0 ? "لا توجد مرشحات بين المصادر الحالية." : `يعرض ${q.data.candidates.length} مرشحًا. وُجد ${q.data.coverage.candidates_found} ضمن الأزواج التي فُحصت فقط (${q.data.unit_count} جملة)، وليس كل الاحتمالات.`}
             {q.data.truncated ? " الفحص مقيّد بحدود للحماية (عدد العناصر أو الجمل أو الأزواج أو النتائج)، فقد لا يكون شاملًا، وقد لا تُفحص كل المصادر." : ""}
           </p>
           <ul className="space-y-3">
-            {q.data.candidates.slice(0, 50).map((c: UnitCandidate, i) => (
+            {q.data.candidates.slice(0, 50).map((c: UnitCandidate) => (
               <li key={`${c.evidence[0].unit_id}|${c.evidence[1].unit_id}`} className="rounded-lg border bg-white p-3 text-sm" data-testid="candidate">
                 <p className="font-semibold">{candidateLabel(c.kind)} <span className="font-normal text-slate-500">· تشابه {Math.round(c.similarity * 100)}%</span></p>
                 <div className="mt-2 grid gap-2 sm:grid-cols-2">

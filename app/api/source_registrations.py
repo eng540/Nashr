@@ -45,6 +45,8 @@ URL_KINDS = {"rss", "web"}
 FILE_KINDS = {"text", "docx", "epub"}
 MAX_UPLOAD = 20 * 1024 * 1024
 MAX_CANDIDATE_ITEMS = 500
+MAX_CANDIDATE_JOBS = 2          # expensive candidate scans in flight at once; extra requests get 429, not a queue
+_candidate_jobs = 0
 
 
 class RegistrationIn(BaseModel):
@@ -106,7 +108,19 @@ async def unit_candidates(related_threshold: float = Query(unit_candidates_mod.D
                           registration_id: UUID | None = None,
                           session: AsyncSession = Depends(get_session)):
     """Review-only candidates built from stored items (read-only; no merge, no publishing).
-    Bounded in items, units, pairs examined and candidates returned; the CPU work runs off the event loop."""
+    Bounded in items, units, pairs examined and candidates returned; the CPU work runs off the event loop,
+    and at most MAX_CANDIDATE_JOBS scans run at once (others are refused with 429, never queued)."""
+    global _candidate_jobs
+    if _candidate_jobs >= MAX_CANDIDATE_JOBS:
+        raise HTTPException(429, "a candidate scan is already running; try again shortly")
+    _candidate_jobs += 1
+    try:
+        return await _scan_candidates(session, related_threshold, max_candidates, registration_id)
+    finally:
+        _candidate_jobs -= 1
+
+
+async def _scan_candidates(session, related_threshold, max_candidates, registration_id):
     q = (select(SourceItemModel).join(SourceRegistrationModel,
          SourceRegistrationModel.id == SourceItemModel.registration_id)
          .where(SourceRegistrationModel.active.is_(True), SourceItemModel.missing_upstream.is_(False))
