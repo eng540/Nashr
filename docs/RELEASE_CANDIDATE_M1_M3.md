@@ -9,6 +9,18 @@ Base: origin/main 02e78a3b. Stack: commits D26..D49 on branch exec/m1-ui2 (head 
 - 0090 creates source_registrations, source_items. 0091 creates source_units, source_unit_relations. No existing table is altered or read. Rollback: `alembic downgrade 0089_nashr_agent_tasks` drops those four tables (and their indexes); source data entered after the release is lost on downgrade (no backup exists per the Railway notes).
 - Tested on disposable PostgreSQL 14.25 (UTF8): upgrade to head, journeys with auth ON. Never run on the live DB.
 
+## Rollback route (verified on a disposable PG 14.25, never the live DB)
+The migrations are additive only (4 new tables). So the safe rollback is NOT a downgrade: redeploy the previous build and leave 0091 in place.
+- Backward compatibility: the previous build (origin/main 02e78a3b) booted against a database at 0091: /health 200, anonymous /console 401, no startup errors.
+- Backup and restore: `pg_dump -Fc` at 0089 and at 0091 (with one row in source_registrations). The 0091 dump restored into a fresh database with the row intact; the 0089 dump restored into a fresh database and `alembic upgrade head` with the new code reached 0091.
+- Downgrade (only if the tables must go): `alembic downgrade 0089_nashr_agent_tasks` gave a schema identical to the 0089 dump (the only diff was pg_dump's random restrict token). It deletes the data in the 4 tables, so take `pg_dump -Fc` first.
+- Before any live release: take a pg_dump of the live DB and restore it into a scratch database to prove it restores (not done: needs the Railway read route, same gap as the encoding read).
+
+## Exposure guard and login limiter (candidate, not deployed)
+- scripts/check_auth_guard.py BASE_URL: anonymous GETs to 7 protected paths must each answer exactly 401 and /health 200; anything else (200, 3xx, 403, 5xx, timeout, DNS error) is a failure with exit 1. Tested against the real app with the gate on (pass) and off (fail), and with wrong status and unreachable paths.
+- Alert design (not enabled): run it after every deploy as a release step, and on a schedule (for example every 15 minutes) from a place outside Railway; a non-zero exit is the alert. The scheduled monitor needs the owner's approval of its scope, per the plan.
+- Login limiter (app/api/auth.py): 5 failures per client in 10 minutes and 30 globally (spoofed forwarded addresses cannot bypass the global one), then 429 with Retry-After, even for the right password. In memory, reset on restart, so with several replicas the limit is per replica. Tradeoff: an attacker can lock the owner out for up to 10 minutes. Also fixed: a password with non-ASCII characters used to raise an error in the credential comparison (an Arabic guess gave a server error).
+
 ## Environment (names only)
 - NASHR_AUTH_PASSWORD (and NASHR_AUTH_USERNAME): with it unset the gate is OFF. New routes fail closed with 503 when it is unset (unless the test-only NASHR_SOURCE_INGEST_ALLOW_OPEN=1, which must NEVER be set in production; it is ignored when the app looks production-like).
 - NASHR_SESSION_SECRET (optional key separation). Auth is one shared password and a stateless HMAC cookie (7 days, Secure, HttpOnly, SameSite=Lax). No rate limit on login. The live Origin used for the same-origin check on mutations was not confirmed.
