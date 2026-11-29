@@ -14,7 +14,7 @@ from app.api.auth import auth_enabled
 from app.api.frontend import frontend_index_response
 from app.api.instagram_connections import mutation_owner, owner
 from app.application import source_fetch
-from app.application.source_connectors import documents, rss, text, webpage
+from app.application.source_connectors import documents, rss, text, transcript, webpage
 from app.application.source_connectors.encoding import decode_bytes, sniff_declared
 from app.application import source_sync_db
 from app.application.source_sync_db import sync_registration
@@ -44,7 +44,7 @@ def require_gate_or_explicit_open(request: Request) -> None:
 router = APIRouter(prefix="/api/source-registrations", tags=["source-registrations"],
                    dependencies=[Depends(require_gate_or_explicit_open)])
 URL_KINDS = {"rss", "web"}
-FILE_KINDS = {"text", "docx", "epub"}
+FILE_KINDS = {"text", "docx", "epub", "transcript"}
 MAX_UPLOAD = 20 * 1024 * 1024
 MAX_CANDIDATE_ITEMS = 500
 MAX_CANDIDATE_JOBS = 2          # expensive candidate scans in flight at once; extra requests get 429, not a queue
@@ -224,6 +224,8 @@ async def _do_upload(session, row, file, charset):
     def fetch():
         if row.connector_kind == "text":
             return text.import_text(ident, decode_bytes(data, charset), row.display_name)
+        if row.connector_kind == "transcript":
+            return transcript.import_transcript(ident, decode_bytes(data, charset), row.display_name)
         if row.connector_kind == "docx":
             return documents.import_docx(ident, data, row.display_name)
         return documents.import_epub(ident, data, row.display_name)

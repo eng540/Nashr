@@ -5,7 +5,7 @@ import { PageHeader } from "../../shared/components/ui";
 import { FILE_KINDS, URL_KINDS, reasonText, sourceRegistryApi, type SourceRegistration, type UnitCandidate, type CandidatesResponse } from "./sourceRegistryApi";
 
 const KIND_LABELS: Record<string, string> = {
-  rss: "تغذية RSS/Atom", web: "صفحة ويب", text: "ملف نصي", docx: "ملف Word", epub: "كتاب EPUB",
+  rss: "تغذية RSS/Atom", web: "صفحة ويب", text: "ملف نصي", docx: "ملف Word", epub: "كتاب EPUB", transcript: "ترجمة أو تفريغ صوت/فيديو (SRT/VTT)",
 };
 const CHARSETS = [["", "UTF-8 (تلقائي)"], ["windows-1256", "Windows-1256 (عربي)"], ["iso8859-6", "ISO-8859-6 (عربي)"], ["utf-16", "UTF-16"]];
 
@@ -144,7 +144,7 @@ function Row({ row }: { row: SourceRegistration }) {
           </button>
         ) : (
           <>
-            {row.connector_kind === "text" ? (
+            {row.connector_kind === "text" || row.connector_kind === "transcript" ? (
               <label className="text-sm">الترميز
                 <select value={charset} onChange={(e) => setCharset(e.target.value)} className="mr-2 rounded-lg border bg-white p-2">
                   {CHARSETS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}

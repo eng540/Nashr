@@ -37,7 +37,7 @@ export type CandidatesResponse = {
 };
 
 export const URL_KINDS = ["rss", "web"] as const;
-export const FILE_KINDS = ["text", "docx", "epub"] as const;
+export const FILE_KINDS = ["text", "docx", "epub", "transcript"] as const;
 const BASE = "/api/source-registrations";
 
 /** Arabic text for every backend reason code (kept in step with app/domain/source_errors.py by a Python test). */

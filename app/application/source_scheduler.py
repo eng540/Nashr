@@ -153,8 +153,9 @@ STOP_WAIT_S = 15.0
 class SourceSyncRunner:
     """Background loop that calls run_due. NOT wired into the app: only constructed by `runner_lifespan`,
     which does nothing unless NASHR_SOURCE_SCHEDULER=1. Clock, sleep and fetch are injectable so tests
-    control time and never touch the network. stop() cancels the loop and then waits for any fetch worker
-    still running, so shutdown leaves no thread, slot or task behind."""
+    control time and never touch the network. stop() cancels the loop, then waits up to STOP_WAIT_S for any
+    fetch worker still running and reports what remains. A thread cannot be killed: if one outlives the wait,
+    its source slot stays held until it really ends, and stop() says so (it never claims "nothing left")."""
 
     def __init__(self, session_factory, *, fetch=fetch_url_items, clock=None, sleep=asyncio.sleep,
                  period_s: float = 300.0, base: timedelta | None = None):
@@ -181,16 +182,26 @@ class SourceSyncRunner:
                 logger.warning("source scheduler tick failed: %s", type(exc).__name__)
             await self._sleep(self.period_s)
 
-    async def stop(self) -> None:
+    async def stop(self) -> dict:
+        """Returns {"clean": bool, "workers_remaining": int}. clean=False means a fetch thread outlived
+        STOP_WAIT_S: its source slot stays held (never released early) and the worker stays tracked until the
+        thread really ends. Only counts are reported, no URLs or content."""
         t, self._task = self._task, None
         if t is not None:
             t.cancel()
             try:
                 await t
             except asyncio.CancelledError:
-                pass
+                me = asyncio.current_task()
+                if me is not None and me.cancelling():   # the caller of stop() was itself cancelled: honour it
+                    raise
+                # otherwise it is only our own loop task's cancellation, which we asked for
         if _outstanding:   # a cancelled tick leaves its fetch worker running: wait for it to end
             await asyncio.wait(set(_outstanding), timeout=STOP_WAIT_S)
+        remaining = len(_outstanding)
+        if remaining:
+            logger.warning("source scheduler stop: %d fetch worker(s) still running after %.0fs", remaining, STOP_WAIT_S)
+        return {"clean": remaining == 0, "workers_remaining": remaining}
 
 
 @asynccontextmanager

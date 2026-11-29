@@ -89,3 +89,20 @@ test("busy source (409 SOURCE_BUSY) shows Arabic wait message, not the 'already 
   await expect(alert).not.toContainText("مسجّل مسبقًا");
   await expect(alert).not.toContainText("SOURCE_BUSY");
 });
+
+test("transcript (SRT/VTT) source: Arabic label, encoding choice, upload and server reason code", async ({ page }) => {
+  let uploaded = 0;
+  await page.route("**/api/source-registrations**", async (route) => {
+    const req = route.request();
+    if (req.method() === "GET") return route.fulfill({ json: [row({ id: "v1", connector_kind: "transcript", locator: "lesson-1", display_name: "درس" })] });
+    uploaded++;
+    return route.fulfill({ status: 422, json: { detail: { code: "CONTENT_UNREADABLE" } } });
+  });
+  await page.goto("/source-registry");
+  const card = page.getByTestId("source-row-v1");
+  await expect(card).toContainText("ترجمة أو تفريغ صوت/فيديو (SRT/VTT)");
+  await expect(card.getByLabel("الترميز")).toBeVisible();
+  await page.getByLabel("رفع ملف لـ درس").setInputFiles({ name: "a.srt", mimeType: "text/plain", buffer: Buffer.from("x") });
+  await expect(card.getByRole("alert")).toContainText("تعذّرت قراءة المحتوى");
+  expect(uploaded).toBe(1);
+});
