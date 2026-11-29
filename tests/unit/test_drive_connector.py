@@ -84,3 +84,30 @@ def test_truncated_bom_bytes_are_typed_error_not_raw_decode_error():
     for blob in (b"\xff\xfe\xfa", b"\xef\xbb\xbf\xff\xfe"):
         with pytest.raises(SourceError) as e: decode_bytes(blob)
         assert e.value.code == "ENCODING_UNSUPPORTED"
+
+
+def test_listing_consumption_is_bounded_even_for_endless_iterator():
+    pulled = {"n": 0}
+    def endless():
+        while True:
+            pulled["n"] += 1
+            yield F(str(pulled["n"]), "text/plain")
+    class C(Fake):
+        def list_folder(self, fid): return endless()
+    with pytest.raises(SourceError) as e: d.import_drive_folder(C([], {}), "r", max_files=5)
+    assert e.value.code == "TOO_LARGE" and pulled["n"] == 6          # exactly max_files + 1 pulled, no more
+
+
+def test_exactly_max_files_passes_and_listing_may_be_any_iterable():
+    class C(Fake):
+        def list_folder(self, fid): return (F(str(i), "text/plain") for i in range(3))
+    r = d.import_drive_folder(C([], {"0": b"a", "1": b"b", "2": b"c"}), "r", max_files=3)
+    assert len(r.items) == 3
+
+
+def test_metadata_is_bounded_and_flat():
+    f = F("g1", d.GDOC, modifiedTime="x" * 5_000_000, md5Checksum={"nested": ["a"]})
+    m = d.import_drive_folder(Fake([f], {"g1": b"t"}), "r").items[0].metadata
+    assert m["modified_time"] is None and m["md5"] is None and m["drive_file_id"] == "g1"
+    ok = d.import_drive_folder(Fake([F("g2", d.GDOC, modifiedTime="2026-01-01T00:00:00Z")], {"g2": b"t"}), "r").items[0].metadata
+    assert ok["modified_time"] == "2026-01-01T00:00:00Z"

@@ -15,6 +15,7 @@ Rules (all tested with fixtures):
 from __future__ import annotations
 
 import hashlib
+import itertools
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -45,6 +46,11 @@ class DriveImport:
     skipped: list[dict]
 
 
+def _short(v, limit: int = 64):
+    """Metadata is stored later: keep only short plain strings, never nested or huge values."""
+    return v if isinstance(v, str) and len(v) <= limit else None
+
+
 def _skip_reason(f: dict) -> str | None:
     if f.get("trashed"):
         return "trashed"
@@ -62,7 +68,8 @@ def import_drive_folder(client: DriveClient, folder_id: str, *, max_files: int =
     if not isinstance(folder_id, str) or not folder_id.strip():
         raise ValueError("folder_id is required")
     try:
-        files = list(client.list_folder(folder_id.strip()))
+        # bounded consumption: never materialise more than max_files + 1 entries, even from an endless iterator
+        files = list(itertools.islice(iter(client.list_folder(folder_id.strip())), max_files + 1))
     except Exception:  # noqa: BLE001 - typed, secret-safe code only
         raise SourceError("FETCH_FAILED") from None
     if len(files) > max_files:
@@ -100,7 +107,7 @@ def import_drive_folder(client: DriveClient, folder_id: str, *, max_files: int =
                 raise SourceError("CONTENT_EMPTY")
             item = ImportedItem(fid, name, text, hashlib.sha256(text.encode("utf-8")).hexdigest(),
                                 "text/plain")
-        meta = {"drive_file_id": fid, "drive_mime": mime, "modified_time": f.get("modifiedTime"), "md5": f.get("md5Checksum")}
+        meta = {"drive_file_id": fid[:200], "drive_mime": mime, "modified_time": _short(f.get("modifiedTime")), "md5": _short(f.get("md5Checksum"))}
         items.append(ImportedItem(item.external_id, item.title, item.content, item.content_sha256, item.mime_type,
                                   item.published_at, {**item.metadata, **meta}))
     return DriveImport(items, skipped)
