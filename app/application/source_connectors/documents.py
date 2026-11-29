@@ -6,6 +6,27 @@ import zipfile
 from app.domain.source_ingest import ImportedItem
 
 
+MAX_UNCOMPRESSED = 50 * 1024 * 1024
+MAX_ENTRIES = 2000
+MAX_RATIO = 200
+
+
+def check_zip_safe(data: bytes) -> None:
+    """Reject archive bombs from header metadata before reading any member."""
+    try:
+        z = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise ValueError("unreadable archive") from exc
+    infos = z.infolist()
+    if len(infos) > MAX_ENTRIES:
+        raise ValueError("archive has too many entries")
+    total = sum(i.file_size for i in infos)
+    if total > MAX_UNCOMPRESSED:
+        raise ValueError("archive uncompressed size exceeds cap")
+    if len(data) and total / len(data) > MAX_RATIO:
+        raise ValueError("archive compression ratio too high")
+
+
 def _item(ext_id, title, text, mime):
     if not text.strip():
         raise ValueError("document has no readable text")
@@ -15,6 +36,7 @@ def _item(ext_id, title, text, mime):
 
 def import_docx(document_id: str, data: bytes, title: str = "") -> list[ImportedItem]:
     import docx
+    check_zip_safe(data)
     try:
         doc = docx.Document(io.BytesIO(data))
     except Exception as exc:
@@ -26,6 +48,7 @@ def import_docx(document_id: str, data: bytes, title: str = "") -> list[Imported
 def import_epub(book_id: str, data: bytes, title: str = "") -> list[ImportedItem]:
     """Each XHTML chapter becomes one item (id = book_id#path) so updates stay granular."""
     from app.application.source_connectors.webpage import _Text
+    check_zip_safe(data)
     try:
         z = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:

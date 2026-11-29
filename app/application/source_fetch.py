@@ -14,7 +14,8 @@ TIMEOUT_S = 15.0
 MAX_REDIRECTS = 3
 
 
-def assert_public_url(url: str) -> None:
+def resolve_public(url: str) -> str:
+    """Validate the URL and return one vetted public IP to connect to (pinned, defeats DNS rebinding)."""
     p = urlparse(url)
     if p.scheme not in ("http", "https") or not p.hostname:
         raise ValueError("a public http(s) URL is required")
@@ -26,14 +27,23 @@ def assert_public_url(url: str) -> None:
         ip = ipaddress.ip_address(info[4][0])
         if not ip.is_global:
             raise ValueError("non-public address refused")
+    return infos[0][4][0]
+
+
+def assert_public_url(url: str) -> None:
+    resolve_public(url)
 
 
 def fetch_bytes(url: str) -> bytes:
     current = url
     with httpx.Client(timeout=TIMEOUT_S, follow_redirects=False) as client:
         for _ in range(MAX_REDIRECTS + 1):
-            assert_public_url(current)
-            with client.stream("GET", current, headers={"User-Agent": "NashrSourceSync/1"}) as r:
+            ip = resolve_public(current)  # connect to this exact IP; no second DNS lookup
+            u = httpx.URL(current)
+            host = u.host
+            pinned = u.copy_with(host=f"[{ip}]" if ":" in ip else ip)
+            with client.stream("GET", pinned, headers={"User-Agent": "NashrSourceSync/1", "Host": u.netloc.decode()},
+                               extensions={"sni_hostname": host}) as r:
                 if r.is_redirect:
                     current = str(httpx.URL(current).join(r.headers["location"]))
                     continue

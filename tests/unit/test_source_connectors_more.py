@@ -38,3 +38,22 @@ def test_epub_chapters_are_separate_items():
     assert [i.external_id for i in items] == ["book#c1.xhtml", "book#c2.xhtml"]
     with pytest.raises(ValueError):
         import_epub("book", b"junk")
+
+
+def test_zip_bomb_rejected():
+    import io, zipfile
+    import pytest
+    from app.application.source_connectors import documents
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("a.xhtml", "<p>" + "a" * 60_000_000 + "</p>")
+    with pytest.raises(ValueError):
+        documents.import_epub("b", buf.getvalue())
+
+
+def test_resolve_public_rejects_private(monkeypatch):
+    import pytest
+    from app.application import source_fetch
+    for u in ("http://127.0.0.1/x", "http://169.254.169.254/", "ftp://example.org/", "file:///etc/passwd", "http://[::1]/"):
+        with pytest.raises(ValueError):
+            source_fetch.resolve_public(u)
