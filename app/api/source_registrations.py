@@ -18,6 +18,7 @@ from app.application.source_connectors import documents, rss, text, webpage
 from app.application.source_connectors.encoding import decode_bytes, sniff_declared
 from app.application.source_sync_db import sync_registration
 from app.domain import unit_candidates as unit_candidates_mod
+from app.domain import unit_discovery as unit_discovery_mod
 from app.domain.source_errors import SourceError, user_message
 from app.infrastructure.database.models import SourceItemModel, SourceRegistrationModel
 from app.infrastructure.database.session import get_session
@@ -106,6 +107,7 @@ async def list_sources(session: AsyncSession = Depends(get_session)):
 async def unit_candidates(related_threshold: float = Query(unit_candidates_mod.DEFAULT_RELATED_THRESHOLD, ge=0.2, le=0.9),
                           max_candidates: int = Query(unit_candidates_mod.MAX_CANDIDATES, ge=1, le=unit_candidates_mod.MAX_CANDIDATES),
                           registration_id: UUID | None = None,
+                          include_findings: bool = False,
                           session: AsyncSession = Depends(get_session)):
     """Review-only candidates built from stored items (read-only; no merge, no publishing).
     Bounded in items, units, pairs examined and candidates returned; the CPU work runs off the event loop,
@@ -116,7 +118,8 @@ async def unit_candidates(related_threshold: float = Query(unit_candidates_mod.D
     _candidate_jobs += 1
     handed_off = False
     try:
-        fut = await _scan_candidates(session, related_threshold, max_candidates, registration_id)
+        fut = await _scan_candidates(session, related_threshold, max_candidates, registration_id,
+                                      include_findings)
         handed_off = True  # from here the slot belongs to the worker thread, not to this request
 
         def release(f: "asyncio.Future") -> None:
@@ -131,7 +134,7 @@ async def unit_candidates(related_threshold: float = Query(unit_candidates_mod.D
             _candidate_jobs -= 1
 
 
-async def _scan_candidates(session, related_threshold, max_candidates, registration_id):
+async def _scan_candidates(session, related_threshold, max_candidates, registration_id, include_findings=False):
     q = (select(SourceItemModel).join(SourceRegistrationModel,
          SourceRegistrationModel.id == SourceItemModel.registration_id)
          .where(SourceRegistrationModel.active.is_(True), SourceItemModel.missing_upstream.is_(False))
@@ -152,6 +155,8 @@ async def _scan_candidates(session, related_threshold, max_candidates, registrat
         result["limits"]["max_items"] = MAX_CANDIDATE_ITEMS
         result["coverage"]["items_loaded"] = len(rows)
         result["truncated"] = result["truncated"] or items_truncated
+        if include_findings:  # review-only discovery findings over the same bounded, examined subset
+            result["discovery"] = unit_discovery_mod.discover_from_items(stored)
         return result
     return asyncio.ensure_future(asyncio.to_thread(work))
 
