@@ -11,7 +11,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.domain.knowledge_model import classify_pair, similarity
-from app.domain.unit_candidates import MAX_UNITS, StoredItem, build_units, find_candidates
+from app.domain.unit_candidates import MAX_UNITS, _polarity, StoredItem, build_units, find_candidates
 from app.infrastructure.database.models import SourceItemModel, SourceRegistrationModel
 from tests.unit.test_source_model_constraints import _SyncAsAsync
 
@@ -134,7 +134,9 @@ def test_classify_semantics_unchanged_and_related_tier_is_separate():
         for b in units[i + 1:]:
             expected = classify_pair(a.text, b.text)
             got = by_pair.get((a.id, b.id)) or by_pair.get((b.id, a.id))
-            if expected:
+            if expected == "duplicates" and _polarity(a.text) != _polarity(b.text):
+                assert got == "polarity_conflict"
+            elif expected:
                 assert got == expected
             else:
                 assert got in (None, "possibly_related")
@@ -158,11 +160,31 @@ def test_unit_cap_is_reported():
     assert res["truncated"] is True and res["unit_count"] == MAX_UNITS
 
 
-def test_known_limit_single_negation_word_scores_as_duplicate():
-    """Synthetic, documents unchanged classify_pair behaviour: inserting only 'لا' in an 11-word
-    sentence gives Jaccard 0.917, and the >=0.9 duplicate check runs before the contradiction check,
-    so a flipped claim is reported as 'duplicates'. Reported to the owner; not changed here."""
+def _kind(a, b, **kw):
+    units, prov = build_units([StoredItem("p", "r", a, "h"), StoredItem("q", "r", b, "h")])
+    return [c["kind"] for c in find_candidates(units, prov, **kw)["candidates"]]
+
+
+def test_classify_pair_still_calls_single_negation_word_a_duplicate_but_candidates_quarantine_it():
+    """Synthetic. classify_pair is unchanged: one inserted 'لا' in 11 words gives Jaccard 0.917 and the
+    >=0.9 duplicate rule runs first. The candidate layer reports it as polarity_conflict instead."""
     assert classify_pair(DUP, NEG_SHORT) == "duplicates"
+    assert _kind(DUP, NEG_SHORT) == ["polarity_conflict"]
+
+
+def test_polarity_quarantine_does_not_create_new_false_conflicts():
+    assert _kind(DUP, DUP + " قليلا") == ["duplicates"]                 # "قليلا" contains "لا" but is not negation
+    assert _kind(DUP, DUP.replace("بعد", "الا بعد")) == ["duplicates"]  # "الا" (illa) is not a negation cue
+    assert _kind(NEG_SHORT, NEG_SHORT + " جدا") == ["duplicates"]       # both negated: same polarity
+    assert _kind(DUP, DUP) == ["duplicates"]
+    assert _polarity("هذا ليس صحيحا") and _polarity("لم يحدث") and not _polarity("مثلا قليلا")
+
+
+def test_polarity_cue_known_false_alarm_is_documented():
+    """'غير' is also an ordinary adjective marker ('غير مباشر'): a near-identical pair that differs only
+    by it is quarantined as polarity_conflict (review-only), a known false alarm of this heuristic."""
+    a = "الاتصال المباشر بين الطرفين يتم عبر الوسيط المعتمد من الجهة المسؤولة"
+    assert _kind(a, a.replace("الاتصال المباشر", "الاتصال غير المباشر")) == ["polarity_conflict"]
 
 
 def test_cross_item_only_default_and_opt_in():

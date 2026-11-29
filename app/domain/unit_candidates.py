@@ -2,7 +2,8 @@
 
 Everything produced here is a CANDIDATE for human review: nothing is merged, published
 or asserted as fact. Duplicate/contradiction/extension semantics are exactly those of
-knowledge_model.classify_pair (unchanged). "possibly_related" is a separate, review-only,
+knowledge_model.classify_pair (unchanged), except that a classify_pair 'duplicates' whose
+negation polarity differs is reported as 'polarity_conflict' (never as a duplicate). "possibly_related" is a separate, review-only,
 configurable tier for pairs below classify_pair's topic threshold; its default is a
 placeholder, not a tuned or validated value.
 """
@@ -18,6 +19,17 @@ MIN_UNIT_CHARS = 25
 MAX_UNIT_CHARS = 600
 MAX_UNITS = 600                   # pairwise work is O(n^2): bounded, truncation is reported
 _SPLIT = re.compile(r"(?<=[.؟?!۔])\s+|\n+")
+
+
+# Token-level negation cues (after knowledge_model.normalize). Deliberately narrower than
+# knowledge_model._negated, which substring-matches "لا " and so also fires inside words like
+# "قليلا"/"مثلا". Unvalidated Arabic heuristic: "غير" also marks non-negating adjectives
+# ("غير مباشر"), so a polarity_conflict can be a false alarm. It is review-only either way.
+_NEG_TOKENS = frozenset({"لا", "ليس", "ليست", "لم", "لن", "غير", "not", "no", "never"})
+
+
+def _polarity(text: str) -> bool:
+    return any(t in _NEG_TOKENS for t in normalize(text).split())
 
 
 @dataclass(frozen=True)
@@ -78,6 +90,10 @@ def find_candidates(units: list[Unit], prov: dict[str, UnitProvenance], *,
             if s < min(related_threshold, 0.5):
                 continue  # below every tier (classify_pair needs >= 0.5)
             rel = classify_pair(a.text, b.text)
+            if rel == "duplicates" and _polarity(a.text) != _polarity(b.text):
+                # near-identical wording with opposite negation: classify_pair checks the >=0.9
+                # duplicate rule before polarity, so quarantine it instead of calling it a duplicate
+                rel = "polarity_conflict"
             kind = rel or ("possibly_related" if s >= related_threshold else None)
             if kind is None:
                 continue
