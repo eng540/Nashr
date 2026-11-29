@@ -44,6 +44,7 @@ router = APIRouter(prefix="/api/source-registrations", tags=["source-registratio
 URL_KINDS = {"rss", "web"}
 FILE_KINDS = {"text", "docx", "epub"}
 MAX_UPLOAD = 20 * 1024 * 1024
+MAX_CANDIDATE_ITEMS = 500
 
 
 class RegistrationIn(BaseModel):
@@ -101,19 +102,33 @@ async def list_sources(session: AsyncSession = Depends(get_session)):
 
 @router.get("/candidates")
 async def unit_candidates(related_threshold: float = Query(unit_candidates_mod.DEFAULT_RELATED_THRESHOLD, ge=0.2, le=0.9),
+                          max_candidates: int = Query(unit_candidates_mod.MAX_CANDIDATES, ge=1, le=unit_candidates_mod.MAX_CANDIDATES),
                           registration_id: UUID | None = None,
                           session: AsyncSession = Depends(get_session)):
-    """Review-only candidates built from stored items (read-only; no merge, no publishing)."""
+    """Review-only candidates built from stored items (read-only; no merge, no publishing).
+    Bounded in items, units, pairs examined and candidates returned; the CPU work runs off the event loop."""
     q = (select(SourceItemModel).join(SourceRegistrationModel,
          SourceRegistrationModel.id == SourceItemModel.registration_id)
          .where(SourceRegistrationModel.active.is_(True), SourceItemModel.missing_upstream.is_(False))
-         .order_by(SourceItemModel.id).limit(500))
+         .order_by(SourceItemModel.id).limit(MAX_CANDIDATE_ITEMS + 1))
     if registration_id is not None:
         q = q.where(SourceItemModel.registration_id == registration_id)
     rows = (await session.execute(q)).scalars().all()
-    units, prov = unit_candidates_mod.build_units([unit_candidates_mod.StoredItem(
-        str(r.id), str(r.registration_id), r.content, r.content_sha256, r.missing_upstream) for r in rows])
-    return unit_candidates_mod.find_candidates(units, prov, related_threshold=related_threshold)
+    items_truncated = len(rows) > MAX_CANDIDATE_ITEMS
+    rows = rows[:MAX_CANDIDATE_ITEMS]
+    stored = [unit_candidates_mod.StoredItem(str(r.id), str(r.registration_id), r.content, r.content_sha256,
+                                             r.missing_upstream) for r in rows]
+
+    def work():
+        units, prov = unit_candidates_mod.build_units(stored)
+        return unit_candidates_mod.find_candidates(units, prov, related_threshold=related_threshold,
+                                                   max_candidates=max_candidates)
+    result = await asyncio.to_thread(work)
+    result["limits"]["items_capped"] = items_truncated
+    result["limits"]["max_items"] = MAX_CANDIDATE_ITEMS
+    result["coverage"]["items_loaded"] = len(rows)
+    result["truncated"] = result["truncated"] or items_truncated
+    return result
 
 
 @router.post("/{rid}/sync")

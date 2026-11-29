@@ -44,8 +44,8 @@ function CandidatesPanel({ names }: { names: Record<string, string> }) {
       {q.data ? (
         <div className="space-y-3">
           <p role="status" className="text-sm text-slate-500">
-            {q.data.candidates.length === 0 ? "لا توجد مرشحات بين المصادر الحالية." : `${q.data.candidates.length} مرشحًا من ${q.data.unit_count} جملة.`}
-            {q.data.truncated ? " تم الاقتصار على الحد الأقصى للجمل، وقد لا يكون الفحص شاملًا." : ""}
+            {q.data.candidates.length === 0 ? "لا توجد مرشحات بين المصادر الحالية." : `يعرض ${q.data.candidates.length} مرشحًا من ${q.data.coverage.candidates_found} وُجدت في ${q.data.unit_count} جملة.`}
+            {q.data.truncated ? " الفحص مقيّد بحدود للحماية (عدد العناصر أو الجمل أو الأزواج أو النتائج)، فقد لا يكون شاملًا، وقد لا تُفحص كل المصادر." : ""}
           </p>
           <ul className="space-y-3">
             {q.data.candidates.slice(0, 50).map((c: UnitCandidate, i) => (

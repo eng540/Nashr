@@ -18,6 +18,8 @@ DEFAULT_RELATED_THRESHOLD = 0.3   # placeholder, unvalidated; no labelled corpus
 MIN_UNIT_CHARS = 25
 MAX_UNIT_CHARS = 600
 MAX_UNITS = 600                   # pairwise work is O(n^2): bounded, truncation is reported
+MAX_PAIRS_EXAMINED = 60_000        # deterministic work budget (about 2 s worst case)
+MAX_CANDIDATES = 100              # response size bound; highest similarity first
 _SPLIT = re.compile(r"(?<=[.؟?!۔])\s+|\n+")
 
 
@@ -73,35 +75,56 @@ def build_units(items: list[StoredItem]) -> tuple[list[Unit], dict[str, UnitProv
 
 def find_candidates(units: list[Unit], prov: dict[str, UnitProvenance], *,
                     related_threshold: float = DEFAULT_RELATED_THRESHOLD,
-                    cross_item_only: bool = True) -> dict:
-    truncated = len(units) > MAX_UNITS
+                    cross_item_only: bool = True,
+                    max_candidates: int = MAX_CANDIDATES,
+                    max_pairs: int = MAX_PAIRS_EXAMINED) -> dict:
+    """Bounded: at most MAX_UNITS units, `max_pairs` pairs examined, `max_candidates` returned
+    (highest similarity first). Every limit that bites is reported in `limits`/`coverage`."""
+    units_total = len(units)
     units = units[:MAX_UNITS]
     sets = [set(normalize(u.text).split()) for u in units]
-    out = []
+    floor = min(related_threshold, 0.5)
+    found, examined, pairs_cap_hit = [], 0, False
     for i in range(len(units)):
         for j in range(i + 1, len(units)):
             a, b = units[i], units[j]
             if cross_item_only and prov[a.id].item_id == prov[b.id].item_id:
                 continue
+            if examined >= max_pairs:
+                pairs_cap_hit = True
+                break
+            examined += 1
             sa, sb = sets[i], sets[j]
             if not sa or not sb:
                 continue
             s = len(sa & sb) / len(sa | sb)
-            if s < min(related_threshold, 0.5):
+            if s < floor:
                 continue  # below every tier (classify_pair needs >= 0.5)
-            rel = classify_pair(a.text, b.text)
+            rel = classify_pair(a.text, b.text) if s >= 0.5 else None  # below 0.5 classify_pair is always None
             if rel == "duplicates" and _polarity(a.text) != _polarity(b.text):
-                # near-identical wording with opposite negation: classify_pair checks the >=0.9
-                # duplicate rule before polarity, so quarantine it instead of calling it a duplicate
+                # classify_pair checks the >=0.9 duplicate rule before polarity: quarantine instead
                 rel = "polarity_conflict"
             kind = rel or ("possibly_related" if s >= related_threshold else None)
-            if kind is None:
-                continue
-            out.append({"kind": kind, "similarity": round(s, 3), "review_only": True,
-                        "evidence": [_ev(prov[a.id], a.text), _ev(prov[b.id], b.text)]})
-    out.sort(key=lambda c: (-c["similarity"], c["evidence"][0]["unit_id"], c["evidence"][1]["unit_id"]))
+            if kind is not None:
+                found.append((s, kind, i, j))
+        if pairs_cap_hit:
+            break
+    found.sort(key=lambda t: (-t[0], units[t[2]].id, units[t[3]].id))
+    out = [{"kind": k, "similarity": round(s, 3), "review_only": True,
+            "evidence": [_ev(prov[units[i].id], units[i].text), _ev(prov[units[j].id], units[j].text)]}
+           for s, k, i, j in found[:max_candidates]]
+    used_items = {prov[u.id].item_id for u in units}
+    all_items = {p.item_id for p in prov.values()}
     return {"heuristic_version": HEURISTIC_VERSION, "related_threshold": related_threshold,
-            "unit_count": len(units), "truncated": truncated, "candidates": out}
+            "unit_count": len(units), "truncated": bool(
+                units_total > MAX_UNITS or pairs_cap_hit or len(found) > max_candidates),
+            "limits": {"units_capped": units_total > MAX_UNITS, "pairs_capped": pairs_cap_hit,
+                       "candidates_capped": len(found) > max_candidates,
+                       "max_units": MAX_UNITS, "max_pairs": max_pairs, "max_candidates": max_candidates},
+            "coverage": {"units_total": units_total, "units_used": len(units), "pairs_examined": examined,
+                         "candidates_found": len(found), "items_total": len(all_items),
+                         "items_covered": len(used_items & all_items)},
+            "candidates": out}
 
 
 def _ev(p: UnitProvenance, text: str) -> dict:

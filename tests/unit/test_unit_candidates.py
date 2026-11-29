@@ -157,7 +157,7 @@ def test_unit_cap_is_reported():
     items = [StoredItem(f"i{n:04d}", "r", f"جملة رقم {n} تحتاج الى مراجعة بشرية قبل اي استخدام", "h") for n in range(MAX_UNITS + 5)]
     units, prov = build_units(items)
     res = find_candidates(units, prov)
-    assert res["truncated"] is True and res["unit_count"] == MAX_UNITS
+    assert res["truncated"] is True and res["limits"]["units_capped"] and res["unit_count"] == MAX_UNITS
 
 
 def _kind(a, b, **kw):
@@ -205,3 +205,86 @@ def test_ui_labels_cover_every_candidate_kind_the_backend_can_emit():
     body = pathlib.Path(uc.__file__).read_text()
     for kind in re.findall(r'"(duplicates|contradicts|extends|possibly_related|polarity_conflict)"', body):
         assert kind in ui
+
+
+def _bulk(eng, n_items, sentences_per_item, template):
+    with Session(eng) as s:
+        reg = SourceRegistrationModel(id=uuid4(), connector_kind="rss", locator="https://e.org/bulk", display_name="bulk", active=True)
+        s.add(reg); s.flush()
+        for n in range(n_items):
+            body = ". ".join(template.format(n=f"{n}-{k}") for k in range(sentences_per_item)) + "."
+            s.add(SourceItemModel(id=uuid4(), registration_id=reg.id, external_id=f"x{n}", title="t", content=body,
+                                  content_sha256=f"h{n}", mime_type="text/plain", missing_upstream=False,
+                                  updated_at=datetime.now(timezone.utc)))
+        s.commit()
+
+
+TEMPLATE = "نشرة اقتصادية يومية تتضمن اسعار العملات والاسهم والنفط في الاسواق الرئيسية رقم {n}"
+
+
+@pytest.mark.asyncio
+async def test_adversarial_templated_feed_through_real_route_is_bounded(tmp_path, monkeypatch):
+    import time
+    eng = create_engine(f"sqlite:///{tmp_path}/t.db")
+    SourceRegistrationModel.__table__.create(eng); SourceItemModel.__table__.create(eng)
+    _bulk(eng, 200, 3, TEMPLATE)          # 600 near-identical units: 179,700 raw pairs
+    ac, s = await _client(eng, monkeypatch)
+    t0 = time.monotonic()
+    async with ac:
+        r = await ac.get("/api/source-registrations/candidates")
+    elapsed = time.monotonic() - t0
+    s.close()
+    body = r.json()
+    assert r.status_code == 200 and len(r.content) < 200_000          # was ~91 MB unbounded
+    assert len(body["candidates"]) == 100 and body["truncated"] is True
+    assert body["limits"]["candidates_capped"] and body["limits"]["pairs_capped"]
+    assert body["coverage"]["pairs_examined"] == 60_000 and body["coverage"]["candidates_found"] > 100
+    assert body["coverage"]["units_used"] == 600 and body["coverage"]["items_covered"] <= 200
+    assert elapsed < 15
+    sims = [c["similarity"] for c in body["candidates"]]
+    assert sims == sorted(sims, reverse=True)
+
+
+@pytest.mark.asyncio
+async def test_item_query_limit_is_detected_and_reported(tmp_path, monkeypatch):
+    eng = create_engine(f"sqlite:///{tmp_path}/t.db")
+    SourceRegistrationModel.__table__.create(eng); SourceItemModel.__table__.create(eng)
+    _bulk(eng, 502, 1, "جملة مختلفة تماما عن الاخريات {n} " + "كلمة" * 3)
+    ac, s = await _client(eng, monkeypatch)
+    async with ac:
+        r = await ac.get("/api/source-registrations/candidates?max_candidates=5")
+        over = await ac.get("/api/source-registrations/candidates?max_candidates=101")
+    s.close()
+    body = r.json()
+    assert body["limits"]["items_capped"] is True and body["coverage"]["items_loaded"] == 500 and body["truncated"] is True
+    assert len(body["candidates"]) <= 5
+    assert over.status_code == 422
+
+
+def test_core_caps_report_which_limit_bit():
+    items = [StoredItem(f"i{n:03d}", "r", TEMPLATE.format(n=n), "h") for n in range(40)]
+    units, prov = build_units(items)
+    full = find_candidates(units, prov, max_candidates=1000)
+    assert full["truncated"] is False and full["coverage"]["candidates_found"] == len(full["candidates"]) == 780
+    cap = find_candidates(units, prov, max_candidates=10)
+    assert len(cap["candidates"]) == 10 and cap["limits"]["candidates_capped"] and not cap["limits"]["pairs_capped"]
+    pc = find_candidates(units, prov, max_pairs=50)
+    assert pc["limits"]["pairs_capped"] and pc["coverage"]["pairs_examined"] == 50
+
+
+@pytest.mark.asyncio
+async def test_cpu_work_runs_off_the_event_loop_thread(seeded, monkeypatch):
+    import threading
+    seen = {}
+    real = __import__("app.domain.unit_candidates", fromlist=["x"]).find_candidates
+
+    def spy(*a, **k):
+        seen["thread"] = threading.current_thread()
+        return real(*a, **k)
+    monkeypatch.setattr("app.domain.unit_candidates.find_candidates", spy)
+    eng, _ = seeded
+    ac, s = await _client(eng, monkeypatch)
+    async with ac:
+        r = await ac.get("/api/source-registrations/candidates")
+    s.close()
+    assert r.status_code == 200 and seen["thread"] is not threading.main_thread()

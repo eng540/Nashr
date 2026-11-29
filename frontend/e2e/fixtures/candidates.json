@@ -3,6 +3,24 @@
  "related_threshold": 0.3,
  "unit_count": 5,
  "truncated": false,
+ "limits": {
+  "units_capped": false,
+  "pairs_capped": false,
+  "candidates_capped": false,
+  "max_units": 600,
+  "max_pairs": 60000,
+  "max_candidates": 100,
+  "items_capped": false
+ },
+ "coverage": {
+  "units_total": 5,
+  "units_used": 5,
+  "pairs_examined": 8,
+  "candidates_found": 4,
+  "items_total": 3,
+  "items_covered": 3,
+  "items_loaded": 3
+ },
  "candidates": [
   {
    "kind": "duplicates",
