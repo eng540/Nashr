@@ -44,6 +44,15 @@ export type SourceOpen = {
   context: { before: string; span: string; after: string; truncated_before: boolean; truncated_after: boolean } | null;
 };
 
+export type ComposeResult = {
+  mode: string; source_count: number; unit_count: number; answer: string;
+  pieces: { n: number; unit_id: string; unit_type: string; text: string; reference: { title: string; state: string; span_start: number; span_end: number } }[];
+};
+export const RELATION_KIND_LABELS: Record<string, string> = {
+  supports: "تدعم", contradicts: "تناقض", extends: "توسّع", duplicates: "تكرّر", answers: "تجيب عن", derived_from: "مشتقة من",
+};
+export const MAX_COMPOSE_UNITS = 12;
+
 export type ItemRow = { id: string; title: string; external_id: string; missing_upstream: boolean; length: number };
 export type ItemsResponse = { items: ItemRow[]; truncated: boolean; limit: number };
 export type ItemWindow = {
@@ -131,6 +140,9 @@ export const sourceRegistryApi = {
   itemWindow: (itemId: string, offset: number) => callUnits<ItemWindow>(`/api/source-items/${itemId}/content?offset=${offset}&limit=4000`),
   createUnit: (body: { item_id: string; unit_type: string; span_start: number; span_end: number; expected_sha256: string }) =>
     callUnits<UnitRow>("/api/source-units", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  compose: (ids: string[]) => callUnits<ComposeResult>(`/api/source-units/compose?${ids.map((i) => `ids=${encodeURIComponent(i)}`).join("&")}`),
+  relate: (body: { from_unit_id: string; to_unit_id: string; kind: string }) =>
+    callUnits<{ id: string; kind: string; cross_source: boolean }>("/api/source-units/relations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   units: () => callUnits<UnitsResponse>("/api/source-units?limit=50"),
   openSource: (unitId: string) => callUnits<SourceOpen>(`/api/source-units/${unitId}/source`),
   list: () => call<SourceRegistration[]>(BASE),
