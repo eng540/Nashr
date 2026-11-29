@@ -23,7 +23,7 @@ export type UnitCandidate = {
 export type CandidatesResponse = {
   heuristic_version: string; related_threshold: number; unit_count: number; truncated: boolean; candidates: UnitCandidate[];
   limits: { units_capped: boolean; pairs_capped: boolean; candidates_capped: boolean; items_capped: boolean };
-  coverage: { units_total: number; units_used: number; pairs_examined: number; candidates_found: number; items_total: number; items_covered: number; items_loaded: number };
+  coverage: { units_total: number; units_used: number; pairs_examined: number; candidates_found: number; items_with_units: number; items_with_units_used: number; items_compared: number; pairs_eligible: number; items_loaded: number };
 };
 
 export const URL_KINDS = ["rss", "web"] as const;

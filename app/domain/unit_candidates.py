@@ -85,6 +85,7 @@ def find_candidates(units: list[Unit], prov: dict[str, UnitProvenance], *,
     sets = [set(normalize(u.text).split()) for u in units]
     floor = min(related_threshold, 0.5)
     found, examined, pairs_cap_hit = [], 0, False
+    compared_items: set[str] = set()
     for i in range(len(units)):
         for j in range(i + 1, len(units)):
             a, b = units[i], units[j]
@@ -94,6 +95,7 @@ def find_candidates(units: list[Unit], prov: dict[str, UnitProvenance], *,
                 pairs_cap_hit = True
                 break
             examined += 1
+            compared_items.add(prov[a.id].item_id); compared_items.add(prov[b.id].item_id)
             sa, sb = sets[i], sets[j]
             if not sa or not sb:
                 continue
@@ -113,17 +115,23 @@ def find_candidates(units: list[Unit], prov: dict[str, UnitProvenance], *,
     out = [{"kind": k, "similarity": round(s, 3), "review_only": True,
             "evidence": [_ev(prov[units[i].id], units[i].text), _ev(prov[units[j].id], units[j].text)]}
            for s, k, i, j in found[:max_candidates]]
-    used_items = {prov[u.id].item_id for u in units}
-    all_items = {p.item_id for p in prov.values()}
+    per_item = {}
+    for u in units:
+        per_item[prov[u.id].item_id] = per_item.get(prov[u.id].item_id, 0) + 1
+    n = len(units)
+    eligible = n * (n - 1) // 2 - (sum(c * (c - 1) // 2 for c in per_item.values()) if cross_item_only else 0)
     return {"heuristic_version": HEURISTIC_VERSION, "related_threshold": related_threshold,
             "unit_count": len(units), "truncated": bool(
                 units_total > MAX_UNITS or pairs_cap_hit or len(found) > max_candidates),
             "limits": {"units_capped": units_total > MAX_UNITS, "pairs_capped": pairs_cap_hit,
                        "candidates_capped": len(found) > max_candidates,
                        "max_units": MAX_UNITS, "max_pairs": max_pairs, "max_candidates": max_candidates},
-            "coverage": {"units_total": units_total, "units_used": len(units), "pairs_examined": examined,
-                         "candidates_found": len(found), "items_total": len(all_items),
-                         "items_covered": len(used_items & all_items)},
+            "coverage": {
+                "note": "candidates_found counts only pairs actually examined, not all possible pairs",
+                "units_total": units_total, "units_used": len(units),
+                "items_with_units": len({p.item_id for p in prov.values()}),
+                "items_with_units_used": len(per_item), "items_compared": len(compared_items),
+                "pairs_eligible": eligible, "pairs_examined": examined, "candidates_found": len(found)},
             "candidates": out}
 
 

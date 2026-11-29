@@ -239,7 +239,9 @@ async def test_adversarial_templated_feed_through_real_route_is_bounded(tmp_path
     assert len(body["candidates"]) == 100 and body["truncated"] is True
     assert body["limits"]["candidates_capped"] and body["limits"]["pairs_capped"]
     assert body["coverage"]["pairs_examined"] == 60_000 and body["coverage"]["candidates_found"] > 100
-    assert body["coverage"]["units_used"] == 600 and body["coverage"]["items_covered"] <= 200
+    cov = body["coverage"]
+    assert cov["units_used"] == 600 and cov["items_with_units"] == 200 and cov["items_compared"] <= 200
+    assert cov["pairs_eligible"] == 600 * 599 // 2 - 200 * 3 and cov["pairs_examined"] < cov["pairs_eligible"]
     assert elapsed < 15
     sims = [c["similarity"] for c in body["candidates"]]
     assert sims == sorted(sims, reverse=True)
@@ -318,3 +320,51 @@ async def test_expensive_scans_are_not_queued_beyond_the_job_limit(seeded, monke
     s.close()
     assert second.status_code == 429 and r1.status_code == 200 and third.status_code == 200
     assert api._candidate_jobs == 0
+
+
+def test_coverage_counts_are_about_examined_pairs_not_all_possible():
+    items = [StoredItem(f"i{n:03d}", "r", TEMPLATE.format(n=n), "h") for n in range(30)]
+    units, prov = build_units(items)
+    r = find_candidates(units, prov, max_pairs=40)
+    c = r["coverage"]
+    assert c["pairs_eligible"] == 30 * 29 // 2 and c["pairs_examined"] == 40
+    # 40 of 435 pairs already touch all 30 items (row 0 pairs unit 0 with everyone): an item count alone would
+    # overstate coverage, which is why pairs_examined/pairs_eligible is the honest measure
+    assert c["items_compared"] == c["items_with_units"] == 30 and c["pairs_examined"] < c["pairs_eligible"]
+    assert c["candidates_found"] <= 40 and "only pairs actually examined" in c["note"]
+    full = find_candidates(units, prov, max_pairs=10_000)
+    assert full["coverage"]["pairs_examined"] == full["coverage"]["pairs_eligible"] and full["coverage"]["items_compared"] == 30
+
+
+@pytest.mark.asyncio
+async def test_job_slot_is_released_on_failure_and_on_cancellation(seeded, monkeypatch):
+    import asyncio
+    import threading
+    from app.api import source_registrations as api
+    monkeypatch.setattr(api, "MAX_CANDIDATE_JOBS", 1)
+    eng, _ = seeded
+    real = api.unit_candidates_mod.find_candidates
+    ac, s = await _client(eng, monkeypatch)
+    async with ac:
+        monkeypatch.setattr(api.unit_candidates_mod, "find_candidates", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+        with pytest.raises(RuntimeError):
+            await ac.get("/api/source-registrations/candidates")
+        assert api._candidate_jobs == 0
+        gate, started = threading.Event(), threading.Event()
+        def slow(*a, **k):
+            started.set(); gate.wait(5); return real(*a, **k)
+        monkeypatch.setattr(api.unit_candidates_mod, "find_candidates", slow)
+        task = asyncio.create_task(ac.get("/api/source-registrations/candidates"))
+        for _ in range(100):
+            if started.is_set():
+                break
+            await asyncio.sleep(0.02)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        gate.set()
+        await asyncio.sleep(0.2)
+        assert api._candidate_jobs == 0
+        monkeypatch.setattr(api.unit_candidates_mod, "find_candidates", real)
+        assert (await ac.get("/api/source-registrations/candidates")).status_code == 200
+    s.close()

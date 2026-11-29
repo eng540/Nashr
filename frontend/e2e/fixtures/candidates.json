@@ -13,12 +13,15 @@
   "items_capped": false
  },
  "coverage": {
+  "note": "candidates_found counts only pairs actually examined, not all possible pairs",
   "units_total": 5,
   "units_used": 5,
+  "items_with_units": 3,
+  "items_with_units_used": 3,
+  "items_compared": 3,
+  "pairs_eligible": 8,
   "pairs_examined": 8,
   "candidates_found": 4,
-  "items_total": 3,
-  "items_covered": 3,
   "items_loaded": 3
  },
  "candidates": [
