@@ -1,0 +1,126 @@
+"""Routes for stored units through the REAL app (create_app). SQLite + shim. Auth gate checked too."""
+import hashlib
+import threading
+from uuid import uuid4
+
+import pytest
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
+
+from app.infrastructure.database.models import SourceItemModel, SourceRegistrationModel, SourceUnitModel, SourceUnitRelationModel
+from app.infrastructure.database.session import get_session
+from app.main import create_app
+
+BASE = "https://nashr.example"
+TXT = {"a": "الطاقة الشمسية تنمو بسرعة في المنطقة.", "a2": "الكلفة تنخفض كل عام بشكل واضح.", "b": "لا تنمو الطاقة الشمسية بسرعة في الشتاء."}
+
+
+class Shim:
+    def __init__(self, eng, lock): self.s, self.l = Session(eng), lock
+    async def execute(self, q):
+        with self.l: return self.s.execute(q)
+    async def get(self, m, pk):
+        with self.l: return self.s.get(m, pk)
+    def add(self, o): self.s.add(o)
+    async def commit(self):
+        with self.l: self.s.commit()
+    async def rollback(self):
+        with self.l: self.s.rollback()
+
+
+def build(monkeypatch, auth=False):
+    for k in ("NASHR_AUTH_PASSWORD", "NASHR_SOURCE_INGEST_ALLOW_OPEN", "RAILWAY_ENVIRONMENT", "NASHR_ENV"): monkeypatch.delenv(k, raising=False)
+    if auth: monkeypatch.setenv("NASHR_AUTH_PASSWORD", "pw")
+    else: monkeypatch.setenv("NASHR_SOURCE_INGEST_ALLOW_OPEN", "1")
+    eng = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    for m in (SourceRegistrationModel, SourceItemModel, SourceUnitModel, SourceUnitRelationModel): m.__table__.create(eng)
+    lock = threading.Lock()
+    ids = {}
+    with Session(eng) as s:
+        for rk in ("a", "b"):
+            r = SourceRegistrationModel(id=uuid4(), connector_kind="text", locator=rk, display_name=rk); s.add(r); s.flush(); ids["r_" + rk] = r.id
+        for k, body in TXT.items():
+            it = SourceItemModel(id=uuid4(), registration_id=ids["r_b" if k == "b" else "r_a"], external_id=k, title=k, content=body,
+                                 content_sha256=hashlib.sha256(body.encode()).hexdigest(), mime_type="text/plain")
+            s.add(it); ids["i_" + k] = it.id
+        s.commit()
+    async def override():
+        s = Shim(eng, lock)
+        try: yield s
+        finally: s.s.close()
+    app = create_app(); app.dependency_overrides[get_session] = override
+    return app, ids, eng
+
+
+def client(app, **kw): return AsyncClient(transport=ASGITransport(app=app), base_url=BASE, **kw)
+H = {"origin": BASE}
+
+
+@pytest.mark.asyncio
+async def test_create_get_relate_and_compose_over_http(monkeypatch):
+    app, ix, eng = build(monkeypatch)
+    async with client(app) as c:
+        async def mk(item, t, a, b):
+            r = await c.post("/api/source-units", json={"item_id": str(ix[item]), "unit_type": t, "span_start": a, "span_end": b}, headers=H)
+            assert r.status_code == 201, r.text
+            return r.json()
+        u1, u2, u3 = await mk("i_a", "fact", 0, len(TXT["a"])), await mk("i_a2", "evidence", 0, len(TXT["a2"])), await mk("i_b", "argument", 0, len(TXT["b"]))
+        assert u1["text"] == TXT["a"] and u1["reference"]["state"] == "ok" and u1["reference"]["title"] == "a" and u1["reference"]["external_id"] == "a"
+        rel = await c.post("/api/source-units/relations", json={"from_unit_id": u1["id"], "to_unit_id": u3["id"], "kind": "contradicts"}, headers=H)
+        assert rel.status_code == 201 and rel.json()["cross_source"] is True
+        got = (await c.get(f"/api/source-units/{u1['id']}")).json()
+        assert got["relations"] == [{"id": rel.json()["id"], "kind": "contradicts", "direction": "out", "other_unit_id": u3["id"], "cross_source": True}]
+        assert (await c.get(f"/api/source-units/{u3['id']}")).json()["relations"][0]["direction"] == "in"
+        r = await c.get("/api/source-units/compose", params=[("ids", u["id"]) for u in (u1, u2, u3)])
+        d = r.json()
+        assert r.status_code == 200 and d["mode"] == "extractive" and d["source_count"] == 2 and d["unit_count"] == 3
+        assert d["answer"] == f"{TXT['a']} [1] {TXT['a2']} [2] {TXT['b']} [3]"
+        assert [p["reference"]["external_id"] for p in d["pieces"]] == ["a", "a2", "b"]
+
+
+@pytest.mark.asyncio
+async def test_compose_refusals_and_errors_are_arabic_codes(monkeypatch):
+    app, ix, eng = build(monkeypatch)
+    async with client(app) as c:
+        ids = []
+        for item in ("i_a", "i_a2", "i_b"):
+            ids.append((await c.post("/api/source-units", json={"item_id": str(ix[item]), "unit_type": "fact", "span_start": 0, "span_end": 8}, headers=H)).json()["id"])
+        q = lambda xs: [("ids", x) for x in xs]
+        r = await c.get("/api/source-units/compose", params=q(ids[:2])); assert r.status_code == 422 and r.json()["detail"]["code"] == "COMPOSE_NEEDS_THREE_UNITS"
+        r = await c.get("/api/source-units/compose", params=q([ids[0], ids[0], ids[1]])); assert r.json()["detail"]["code"] == "COMPOSE_NEEDS_THREE_UNITS"   # duplicates do not count
+        # three units but one registration only
+        extra = (await c.post("/api/source-units", json={"item_id": str(ix["i_a"]), "unit_type": "quote", "span_start": 0, "span_end": 8}, headers=H)).json()["id"]
+        r = await c.get("/api/source-units/compose", params=q([ids[0], ids[1], extra])); assert r.json()["detail"]["code"] == "COMPOSE_NEEDS_TWO_SOURCES"
+        # a source change makes composition refuse instead of citing stale text
+        with Session(eng) as s:
+            it = s.get(SourceItemModel, ix["i_b"]); it.content = "نص مختلف تماما"; it.content_sha256 = "0" * 64; s.commit()
+        r = await c.get("/api/source-units/compose", params=q(ids)); assert r.status_code == 409 and r.json()["detail"]["code"] == "COMPOSE_STALE_REFERENCE"
+        assert "مرجع" in r.json()["detail"]["message"]
+        r = await c.get("/api/source-units/compose", params=q(ids + [str(uuid4())])); assert r.status_code == 409   # units are checked in order: the stale one is hit before the unknown id
+        r = await c.post("/api/source-units", json={"item_id": str(ix["i_a"]), "unit_type": "zzz", "span_start": 0, "span_end": 3}, headers=H); assert r.status_code == 422 and r.json()["detail"]["code"] == "UNIT_TYPE_UNKNOWN"
+        r = await c.post("/api/source-units", json={"item_id": str(ix["i_a"]), "unit_type": "fact", "span_start": 0, "span_end": 8}, headers=H); assert r.status_code == 409
+        assert (await c.get(f"/api/source-units/{uuid4()}")).status_code == 404
+        r = await c.get("/api/source-units/compose", params=q([ids[0], ids[1], str(uuid4())])); assert r.status_code == 404 and r.json()["detail"]["code"] == "UNIT_NOT_FOUND"
+        assert (await c.get("/api/source-units/compose", params=q(["not-a-uuid"] * 3))).status_code == 422
+        r = await c.get("/api/source-units/compose", params=q([str(uuid4()) for _ in range(13)])); assert r.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_unit_routes_are_gated(monkeypatch):
+    app, ix, eng = build(monkeypatch, auth=True)
+    async with client(app) as c:
+        for m, p in (("GET", f"/api/source-units/{uuid4()}"), ("GET", "/api/source-units/compose"), ("POST", "/api/source-units"), ("POST", "/api/source-units/relations")):
+            assert (await c.request(m, p, json={} if m == "POST" else None, headers=H)).status_code == 401, (m, p)
+    app, ix, eng = build(monkeypatch)
+    monkeypatch.delenv("NASHR_SOURCE_INGEST_ALLOW_OPEN")
+    async with client(app) as c:      # no password, no open flag: fail closed
+        assert (await c.get(f"/api/source-units/{uuid4()}")).status_code == 503
+        assert (await c.post("/api/source-units", json={"item_id": str(uuid4()), "unit_type": "fact", "span_start": 0, "span_end": 1}, headers=H)).status_code == 503
+    app, ix, eng = build(monkeypatch, auth=True)
+    from app.api import auth
+    async with client(app, cookies={"nashr_session": auth.issue_token("admin")}) as c:   # session but no Origin: mutation refused
+        r = await c.post("/api/source-units", json={"item_id": str(ix["i_a"]), "unit_type": "fact", "span_start": 0, "span_end": 3})
+        assert r.status_code == 403
+        assert (await c.get(f"/api/source-units/{uuid4()}")).status_code == 404

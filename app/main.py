@@ -25,6 +25,7 @@ from app.api.policies import router as policies_router
 from app.api.products import router as products_router
 from app.api.artifacts import router as generic_artifacts_router
 from app.api.library_import import router as library_import_router
+from app.api.source_units import router as source_units_router
 from app.api.source_registrations import page_router as source_registry_page_router, router as source_registrations_router
 from app.api.connections import router as connections_router
 from app.api.facebook_page_connections import router as facebook_page_connections_router
@@ -254,6 +255,7 @@ def create_app() -> FastAPI:
     application.include_router(generic_artifacts_router)
     application.include_router(library_import_router)
     application.include_router(source_registrations_router)
+    application.include_router(source_units_router)
     application.include_router(source_registry_page_router)
     application.include_router(publishing_queue_router)
     application.include_router(platform_operations_router)

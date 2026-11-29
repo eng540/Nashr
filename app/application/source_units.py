@@ -82,3 +82,42 @@ async def add_relation(session, from_unit_id: UUID, to_unit_id: UUID, kind: str)
         await session.rollback()
         raise UnitError("RELATION_EXISTS") from None
     return rel
+
+
+MAX_COMPOSE_UNITS = 12
+
+
+async def unit_view(session, unit_id: UUID) -> dict:
+    from sqlalchemy import or_, select
+    u = await session.get(SourceUnitModel, unit_id)
+    if u is None:
+        raise UnitError("UNIT_NOT_FOUND")
+    ref = await reference_of(session, u)
+    rels = (await session.execute(select(SourceUnitRelationModel).where(
+        or_(SourceUnitRelationModel.from_unit_id == u.id, SourceUnitRelationModel.to_unit_id == u.id)).limit(200))).scalars().all()
+    return {"id": str(u.id), "unit_type": u.unit_type, "text": u.text,
+            "reference": {"registration_id": str(ref.registration_id), "item_id": str(ref.item_id), "title": ref.title,
+                          "external_id": ref.external_id, "span_start": ref.span_start, "span_end": ref.span_end, "state": ref.state},
+            "relations": [{"id": str(r.id), "kind": r.kind, "direction": "out" if r.from_unit_id == u.id else "in",
+                           "other_unit_id": str(r.to_unit_id if r.from_unit_id == u.id else r.from_unit_id), "cross_source": r.cross_source} for r in rels]}
+
+
+async def compose_from_units(session, unit_ids: list[UUID]) -> dict:
+    """EXTRACTIVE composition: the answer is the stored unit texts in the order given, each tagged [n] with its source.
+    Not a generated synthesis. Needs at least 3 distinct units from at least 2 registrations, every reference intact."""
+    ids = list(dict.fromkeys(unit_ids))
+    if len(ids) < 3:
+        raise UnitError("COMPOSE_NEEDS_THREE_UNITS")
+    if len(ids) > MAX_COMPOSE_UNITS:
+        raise UnitError("COMPOSE_TOO_MANY_UNITS")
+    pieces, regs = [], set()
+    for n, uid in enumerate(ids, 1):
+        v = await unit_view(session, uid)
+        if v["reference"]["state"] != "ok":
+            raise UnitError("COMPOSE_STALE_REFERENCE")
+        regs.add(v["reference"]["registration_id"])
+        pieces.append({"n": n, "unit_id": v["id"], "unit_type": v["unit_type"], "text": v["text"], "reference": v["reference"]})
+    if len(regs) < 2:
+        raise UnitError("COMPOSE_NEEDS_TWO_SOURCES")
+    return {"mode": "extractive", "source_count": len(regs), "unit_count": len(pieces),
+            "answer": " ".join(f"{p['text'].strip()} [{p['n']}]" for p in pieces), "pieces": pieces}
