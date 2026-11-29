@@ -210,7 +210,7 @@ export function SourceRegistryPage() {
       <ul className="space-y-3">{list.data?.map((row) => <Row key={row.id} row={row} />)}</ul>
       {list.data && list.data.length > 0 ? <CreateUnitPanel registrations={list.data} /> : null}
       <UnitsPanel />
-      <TopicStartPanel />
+      <TopicStartPanel registrations={list.data ?? []} />
       {list.data && list.data.length > 0 ? (
         <CandidatesPanel names={Object.fromEntries(list.data.map((r) => [r.id, r.display_name]))} />
       ) : null}

@@ -106,3 +106,41 @@ async def test_source_start_uses_only_that_sources_newest_units_and_returns_seed
         assert j["status"] == "ok" and j["seed"] == got["topic"]
         assert text_a[:6] != text_b[:6]
         assert text_a[:6] in j["seed"] and text_b[:6] not in j["seed"]
+
+
+@pytest.mark.asyncio
+async def test_source_start_gated_and_seed_is_the_newest_five_of_seven(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy.orm import Session
+    from app.infrastructure.database.models import SourceItemModel, SourceUnitModel
+    app, ix, eng = build(monkeypatch, auth=True)
+    async with client(app) as c:
+        assert (await c.post("/api/discovery/source-start", json={"registration_id": "00000000-0000-0000-0000-000000000000"}, headers=H)).status_code == 401
+    app, ix, eng = build(monkeypatch)
+    monkeypatch.delenv("NASHR_SOURCE_INGEST_ALLOW_OPEN")
+    async with client(app) as c:
+        assert (await c.post("/api/discovery/source-start", json={"registration_id": "00000000-0000-0000-0000-000000000000"}, headers=H)).status_code == 503
+    monkeypatch.setenv("NASHR_SOURCE_INGEST_ALLOW_OPEN", "1")
+    got = {}
+
+    class Spy(Fake):
+        async def opportunities(self, topic):
+            got["topic"] = topic
+            return await super().opportunities(topic)
+    app, ix, eng = build(monkeypatch)
+    app.dependency_overrides[get_provider] = lambda: Spy(_ops())
+    with Session(eng) as s:
+        it = s.get(SourceItemModel, ix["i_a"]); reg = it.registration_id
+        base = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        for n in range(7):
+            u = SourceUnitModel(item_id=it.id, unit_type="fact", span_start=n, span_end=n + 3, text=f"وحدة{n}", item_sha256=it.content_sha256, created_at=base + timedelta(minutes=n))
+            s.add(u)
+        s.commit()
+    async with client(app) as c:
+        j = (await c.post("/api/discovery/source-start", json={"registration_id": str(reg)}, headers=H)).json()
+    assert j["status"] == "ok"
+    for n in (2, 3, 4, 5, 6):
+        assert f"وحدة{n}" in j["seed"]
+    for n in (0, 1):
+        assert f"وحدة{n}" not in j["seed"]
+    assert j["seed"].index("وحدة6") < j["seed"].index("وحدة2")   # newest first

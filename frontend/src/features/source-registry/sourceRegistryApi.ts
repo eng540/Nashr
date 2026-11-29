@@ -55,7 +55,7 @@ export const MAX_COMPOSE_UNITS = 12;
 
 export type TopicOpportunity = { question: string; rationale: string; sources: { title: string; url: string }[] };
 export type TopicStartResult = {
-  status: "ok" | "blocked"; blocker: { code: string; message: string } | null; opportunities: TopicOpportunity[]; sources_verified?: boolean; review_only?: boolean;
+  status: "ok" | "blocked"; blocker: { code: string; message: string } | null; opportunities: TopicOpportunity[]; sources_verified?: boolean; review_only?: boolean; seed?: string;
 };
 
 export type ItemRow = { id: string; title: string; external_id: string; missing_upstream: boolean; length: number };
@@ -147,6 +147,8 @@ export const sourceRegistryApi = {
     callUnits<UnitRow>("/api/source-units", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   topicStart: (topic: string) =>
     callUnits<TopicStartResult>("/api/discovery/topic-start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ topic }) }),
+  sourceStart: (registration_id: string) =>
+    callUnits<TopicStartResult>("/api/discovery/source-start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ registration_id }) }),
   compose: (ids: string[]) => callUnits<ComposeResult>(`/api/source-units/compose?${ids.map((i) => `ids=${encodeURIComponent(i)}`).join("&")}`),
   relate: (body: { from_unit_id: string; to_unit_id: string; kind: string }) =>
     callUnits<{ id: string; kind: string; cross_source: boolean }>("/api/source-units/relations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
