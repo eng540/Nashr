@@ -44,7 +44,8 @@ function UnitCard({ u }: { u: UnitRow }) {
         <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold">{unitTypeLabel(u.unit_type)}</span>
         <span className={`text-xs font-semibold ${u.state === "ok" ? "text-emerald-700" : "text-rose-700"}`}>{stateLabel(u.state)}</span>
       </div>
-      <p className="mt-2 whitespace-pre-wrap break-words">{u.text}</p>
+      <p className="mt-2 whitespace-pre-wrap break-words">{u.text}{u.text_truncated ? "…" : ""}</p>
+      {u.text_truncated ? <p className="mt-1 text-xs text-slate-500">النص مقتطع في القائمة. افتح المصدر لرؤية السياق.</p> : null}
       <p className="mt-1 text-xs text-slate-500">المصدر: {u.source_name ?? "غير موجود"}</p>
       <button type="button" aria-expanded={open} onClick={() => (open ? setOpen(false) : setOpen(true))} className="mt-2 rounded-lg border px-3 py-2 text-xs font-semibold">
         {open ? "إخفاء المصدر" : "فتح المصدر"}

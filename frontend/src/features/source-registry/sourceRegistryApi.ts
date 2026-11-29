@@ -36,7 +36,7 @@ export type CandidatesResponse = {
   coverage: { units_total: number; units_used: number; pairs_examined: number; candidates_found: number; items_with_units: number; items_with_units_used: number; items_compared: number; pairs_eligible: number; items_loaded: number };
 };
 
-export type UnitRow = { id: string; unit_type: string; text: string; state: "ok" | "source_changed" | "source_missing" | string; source_name: string | null; title: string };
+export type UnitRow = { id: string; unit_type: string; text: string; text_truncated?: boolean; state: "ok" | "source_changed" | "source_missing" | string; source_name: string | null; title: string };
 export type UnitsResponse = { units: UnitRow[]; truncated: boolean; limit: number };
 export type SourceOpen = {
   unit_id: string; state: "ok" | "source_changed" | "source_missing" | string; title: string; external_id: string; source_name: string | null; connector_kind: string | null;
@@ -131,8 +131,8 @@ export const sourceRegistryApi = {
   itemWindow: (itemId: string, offset: number) => callUnits<ItemWindow>(`/api/source-items/${itemId}/content?offset=${offset}&limit=4000`),
   createUnit: (body: { item_id: string; unit_type: string; span_start: number; span_end: number; expected_sha256: string }) =>
     callUnits<UnitRow>("/api/source-units", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
-  units: () => call<UnitsResponse>("/api/source-units?limit=50"),
-  openSource: (unitId: string) => call<SourceOpen>(`/api/source-units/${unitId}/source`),
+  units: () => callUnits<UnitsResponse>("/api/source-units?limit=50"),
+  openSource: (unitId: string) => callUnits<SourceOpen>(`/api/source-units/${unitId}/source`),
   list: () => call<SourceRegistration[]>(BASE),
   register: (body: { connector_kind: string; locator: string; display_name: string }) =>
     call<SourceRegistration>(BASE, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
