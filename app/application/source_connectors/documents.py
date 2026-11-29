@@ -11,6 +11,16 @@ MAX_ENTRIES = 2000
 MAX_RATIO = 200
 
 
+def _header_precheck(infos) -> None:
+    """Cheap early reject from declared sizes. NOT the security control: the stream
+    count in check_zip_safe is. (zipfile itself truncates reads at the declared size,
+    so a forged header cannot inflate output; it fails CRC instead.)"""
+    if len(infos) > MAX_ENTRIES:
+        raise ValueError("archive has too many entries")
+    if sum(i.file_size for i in infos) > MAX_UNCOMPRESSED:
+        raise ValueError("archive uncompressed size exceeds cap")
+
+
 def check_zip_safe(data: bytes) -> None:
     """Reject archive bombs. Header sizes are untrusted, so every member is
     actually decompressed in bounded chunks and the real byte count is capped."""
@@ -19,10 +29,7 @@ def check_zip_safe(data: bytes) -> None:
     except zipfile.BadZipFile as exc:
         raise ValueError("unreadable archive") from exc
     infos = z.infolist()
-    if len(infos) > MAX_ENTRIES:
-        raise ValueError("archive has too many entries")
-    if sum(i.file_size for i in infos) > MAX_UNCOMPRESSED:  # cheap early reject
-        raise ValueError("archive uncompressed size exceeds cap")
+    _header_precheck(infos)
     total = 0
     try:
         for info in infos:

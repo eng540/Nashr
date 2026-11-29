@@ -13,6 +13,9 @@ import pytest_asyncio
 URL = os.getenv("NASHR_SCRATCH_DB_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="scratch DB not configured")
 
+import os
+os.environ.setdefault("NASHR_SOURCE_INGEST_ALLOW_OPEN", "1")
+
 RSS = """<?xml version="1.0"?><rss version="2.0"><channel><title>مدونة</title>
 <item><title>الاقتصاد الرقمي</title><link>https://example.org/a</link><guid>a1</guid>
 <description>تحليل لنمو الاقتصاد الرقمي في المنطقة.</description></item>
@@ -72,7 +75,7 @@ async def test_full_cycle_arabic(client):
     assert (await ac.post("/api/source-registrations", json={"connector_kind": "rss", "locator": "https://example.org/feed"})).status_code == 409
     assert (await ac.post("/api/source-registrations", json={"connector_kind": "ftp", "locator": "x"})).status_code == 422
 
-    api.source_fetch.fetch_bytes = lambda u: RSS
+    api.source_fetch.fetch_document = lambda u: (RSS, 'application/rss+xml')
     s = await ac.post(f"/api/source-registrations/{rid}/sync")
     assert s.status_code == 200, s.text
     listing = (await ac.get("/api/source-registrations")).json()
@@ -86,7 +89,7 @@ async def test_full_cycle_arabic(client):
     # upstream failure is visible, items kept
     def boom(u):
         raise ValueError("upstream down")
-    api.source_fetch.fetch_bytes = boom
+    api.source_fetch.fetch_document = boom
     f = await ac.post(f"/api/source-registrations/{rid}/sync")
     assert f.status_code == 200
     row = (await ac.get("/api/source-registrations")).json()[0]
@@ -95,7 +98,7 @@ async def test_full_cycle_arabic(client):
 
     # upstream drops an item -> flagged, not deleted
     one = RSS.replace("<item><title>الطاقة المتجددة</title><link>https://example.org/b</link><guid>b1</guid>\n<description>مشاريع الطاقة الشمسية.</description></item>".encode(), b"")
-    api.source_fetch.fetch_bytes = lambda u: one
+    api.source_fetch.fetch_document = lambda u: (one, 'application/rss+xml')
     await ac.post(f"/api/source-registrations/{rid}/sync")
     row = (await ac.get("/api/source-registrations")).json()[0]
     assert row["item_count"] == 2 and row["missing_upstream_count"] == 1

@@ -1,8 +1,9 @@
 """Phase 1 source registry API: register, list with visible sync status, sync, upload."""
 import asyncio
+import os
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
@@ -10,11 +11,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application import source_fetch
 from app.application.source_connectors import documents, rss, text, webpage
+from app.application.source_connectors.encoding import decode_bytes, sniff_declared
 from app.application.source_sync_db import sync_registration
 from app.infrastructure.database.models import SourceItemModel, SourceRegistrationModel
 from app.infrastructure.database.session import get_session
 
-router = APIRouter(prefix="/api/source-registrations", tags=["source-registrations"])
+def require_gate_or_explicit_open() -> None:
+    """Fail closed: source ingest needs the auth gate configured. Only an explicit
+    isolated-test opt-in (NASHR_SOURCE_INGEST_ALLOW_OPEN=1) runs it ungated."""
+    if os.getenv("NASHR_AUTH_PASSWORD"):
+        return
+    if os.getenv("NASHR_SOURCE_INGEST_ALLOW_OPEN") == "1":
+        return
+    raise HTTPException(503, "source ingest is disabled until authentication is configured")
+
+
+router = APIRouter(prefix="/api/source-registrations", tags=["source-registrations"],
+                   dependencies=[Depends(require_gate_or_explicit_open)])
 URL_KINDS = {"rss", "web"}
 FILE_KINDS = {"text", "docx", "epub"}
 MAX_UPLOAD = 20 * 1024 * 1024
@@ -79,10 +92,10 @@ async def sync(rid: UUID, session: AsyncSession = Depends(get_session)):
     if row.connector_kind not in URL_KINDS:
         raise HTTPException(409, "file sources sync by upload")
     def work():
-        data = source_fetch.fetch_bytes(row.locator)
+        data, ctype = source_fetch.fetch_document(row.locator)
         if row.connector_kind == "rss":
             return rss.parse_feed(data)
-        return webpage.import_page(row.locator, data.decode("utf-8", "replace"))
+        return webpage.import_page(row.locator, decode_bytes(data, sniff_declared(data, ctype)))
     try:  # blocking network work runs off the event loop; failures are recorded by the sync service
         items, err = await asyncio.to_thread(work), None
     except Exception as exc:
@@ -92,11 +105,12 @@ async def sync(rid: UUID, session: AsyncSession = Depends(get_session)):
             raise err
         return items
     counts = await sync_registration(session, row, fetch)
+    await session.refresh(row)
     return {"counts": counts, **_out(row)}
 
 
 @router.post("/{rid}/upload")
-async def upload(rid: UUID, file: UploadFile = File(...), session: AsyncSession = Depends(get_session)):
+async def upload(rid: UUID, file: UploadFile = File(...), charset: str | None = Form(None), session: AsyncSession = Depends(get_session)):
     row = await _row(session, rid)
     if row.connector_kind not in FILE_KINDS:
         raise HTTPException(409, "this source syncs by URL")
@@ -106,9 +120,10 @@ async def upload(rid: UUID, file: UploadFile = File(...), session: AsyncSession 
     ident = row.locator
     def fetch():
         if row.connector_kind == "text":
-            return text.import_text(ident, data.decode("utf-8", "replace"), row.display_name)
+            return text.import_text(ident, decode_bytes(data, charset), row.display_name)
         if row.connector_kind == "docx":
             return documents.import_docx(ident, data, row.display_name)
         return documents.import_epub(ident, data, row.display_name)
     counts = await sync_registration(session, row, fetch)
+    await session.refresh(row)
     return {"counts": counts, **_out(row)}

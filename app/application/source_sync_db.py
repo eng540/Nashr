@@ -1,49 +1,73 @@
-"""Persist one source sync (phase 1). Reuses the pure sync service."""
+"""Persist one source sync (phase 1). Failures roll back and are recorded as a status."""
+import hashlib
 from datetime import datetime, timezone
 from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.application.source_sync import MemoryStore, run_sync
-from app.domain.source_ingest import ImportedItem, SourceRegistration, SyncStatus
+from app.domain.source_ingest import ItemDisposition, classify_fetch
 from app.infrastructure.database.models import SourceItemModel, SourceRegistrationModel
 
+MAX_ID_LEN = 500
 
-def to_domain(row: SourceRegistrationModel) -> SourceRegistration:
-    return SourceRegistration(row.id, row.connector_kind, row.locator, row.display_name,
-        row.created_at, row.active, row.last_sync_at, SyncStatus(row.last_sync_status),
-        row.last_error, row.last_item_count, row.consecutive_failures)
+
+def stable_external_id(ext: str) -> str:
+    """Long identifiers are replaced by a hash (never truncated, so no clamp collisions)."""
+    ext = ext.strip()
+    if len(ext) <= MAX_ID_LEN:
+        return ext
+    return "sha256:" + hashlib.sha256(ext.encode("utf-8")).hexdigest()
+
+
+def _diag(exc: Exception) -> str:
+    return f"sync failed ({type(exc).__name__})"
+
+
+async def _record_failure(session: AsyncSession, rid, diag: str) -> None:
+    await session.rollback()
+    row = await session.get(SourceRegistrationModel, rid)
+    row.last_sync_at = datetime.now(timezone.utc)
+    row.last_sync_status = "FAILED"
+    row.last_error = diag[:500]
+    row.consecutive_failures = (row.consecutive_failures or 0) + 1
+    await session.commit()
 
 
 async def sync_registration(session: AsyncSession, row: SourceRegistrationModel, fetch) -> dict:
-    """fetch() returns list[ImportedItem]; failures are recorded, never raised."""
-    existing = (await session.execute(select(SourceItemModel).where(
-        SourceItemModel.registration_id == row.id))).scalars().all()
-    by_ext = {i.external_id: i for i in existing}
-    store = MemoryStore()
-    for ext, it in by_ext.items():
-        store.items[(row.id, ext)] = ImportedItem(ext, it.title, it.content, it.content_sha256, it.mime_type)
-    before = dict(store.items)
-    reg, counts = run_sync(to_domain(row), fetch, store, datetime.now(timezone.utc))
-    now = datetime.now(timezone.utc)
-    for key, item in store.items.items():
-        if before.get(key) is item:
-            continue
-        model = by_ext.get(key[1])
-        if model is None:
-            session.add(SourceItemModel(id=uuid4(), registration_id=row.id, external_id=item.external_id,
-                title=item.title[:1000], content=item.content, content_sha256=item.content_sha256,
-                mime_type=item.mime_type, missing_upstream=False, updated_at=now))
-        else:
-            model.title, model.content = item.title[:1000], item.content
-            model.content_sha256, model.mime_type = item.content_sha256, item.mime_type
-            model.missing_upstream, model.updated_at = False, now
-    for (_, ext) in store.missing:
-        if ext in by_ext:
-            by_ext[ext].missing_upstream = True
-    row.last_sync_at, row.last_sync_status = reg.last_sync_at, reg.last_sync_status.value
-    row.last_error, row.last_item_count = reg.last_error, reg.last_item_count
-    row.consecutive_failures = reg.consecutive_failures
-    await session.commit()
-    return counts
+    """fetch() returns list[ImportedItem]. Never raises for upstream/DB failures:
+    the transaction is rolled back and the failure is recorded (static text + type)."""
+    rid = row.id
+    try:
+        fetched = [i.__class__(**{**i.__dict__, "external_id": stable_external_id(i.external_id)})
+                   for i in fetch()]
+        existing = (await session.execute(select(SourceItemModel).where(
+            SourceItemModel.registration_id == rid))).scalars().all()
+        by_ext = {i.external_id: i for i in existing}
+        result = classify_fetch(fetched, {k: v.content_sha256 for k, v in by_ext.items()})
+        now = datetime.now(timezone.utc)
+        counts = {d.value: 0 for d in ItemDisposition}
+        for c in result.classified:
+            counts[c.disposition.value] += 1
+            it, model = c.item, by_ext.get(c.item.external_id)
+            if c.disposition is ItemDisposition.NEW:
+                session.add(SourceItemModel(id=uuid4(), registration_id=rid, external_id=it.external_id,
+                    title=it.title[:1000], content=it.content, content_sha256=it.content_sha256,
+                    mime_type=it.mime_type, missing_upstream=False, updated_at=now))
+            elif c.disposition is ItemDisposition.UPDATED:
+                model.title, model.content = it.title[:1000], it.content
+                model.content_sha256, model.mime_type = it.content_sha256, it.mime_type
+                model.missing_upstream, model.updated_at = False, now
+            elif c.disposition is ItemDisposition.UNCHANGED:
+                if model.missing_upstream:  # reappeared upstream with identical content
+                    model.missing_upstream = False
+            elif c.disposition is ItemDisposition.MISSING and model is not None:
+                model.missing_upstream = True
+        row.last_sync_at, row.last_sync_status = now, "SUCCESS"
+        row.last_error, row.consecutive_failures = None, 0
+        row.last_item_count = result.stored_count
+        await session.commit()
+        return counts
+    except Exception as exc:  # incl. unique violations from concurrent syncs
+        await _record_failure(session, rid, _diag(exc))
+        return {"error": _diag(exc)}

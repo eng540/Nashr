@@ -41,7 +41,8 @@ def run_sync(reg: SourceRegistration, fetch: Callable[[], list[ImportedItem]],
         fetched = fetch()
         result = classify_fetch(fetched, store.hashes(reg.id))
     except Exception as exc:  # connector or classification failure: visible, bounded retry
-        return reg.sync_failed(now, f"{type(exc).__name__}: {exc}"), {"error": str(exc)}
+        diag = f"sync failed ({type(exc).__name__})"  # static text + type; never raw exception text or URLs
+        return reg.sync_failed(now, diag), {"error": diag}
     counts = {d.value: 0 for d in ItemDisposition}
     for c in result.classified:
         counts[c.disposition.value] += 1

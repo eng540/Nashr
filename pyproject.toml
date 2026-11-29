@@ -22,6 +22,8 @@ dependencies = [
   "pypdf>=6.0,<7.0",
   "boto3>=1.35,<2.0",
   "Pillow>=11.0,<13.0",
+  "feedparser>=6.0,<7.0",
+  "python-docx>=1.1,<2.0",
 ]
 
 [project.optional-dependencies]
