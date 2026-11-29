@@ -3,7 +3,7 @@ import asyncio
 import os
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func
@@ -17,6 +17,7 @@ from app.application import source_fetch
 from app.application.source_connectors import documents, rss, text, webpage
 from app.application.source_connectors.encoding import decode_bytes, sniff_declared
 from app.application.source_sync_db import sync_registration
+from app.domain import unit_candidates as unit_candidates_mod
 from app.domain.source_errors import SourceError, user_message
 from app.infrastructure.database.models import SourceItemModel, SourceRegistrationModel
 from app.infrastructure.database.session import get_session
@@ -96,6 +97,23 @@ async def list_sources(session: AsyncSession = Depends(get_session)):
                func.count().filter(SourceItemModel.missing_upstream.is_(True)))
         .group_by(SourceItemModel.registration_id))).all()}
     return [_out(r, *counts.get(r.id, (0, 0))) for r in rows]
+
+
+@router.get("/candidates")
+async def unit_candidates(related_threshold: float = Query(unit_candidates_mod.DEFAULT_RELATED_THRESHOLD, ge=0.2, le=0.9),
+                          registration_id: UUID | None = None,
+                          session: AsyncSession = Depends(get_session)):
+    """Review-only candidates built from stored items (read-only; no merge, no publishing)."""
+    q = (select(SourceItemModel).join(SourceRegistrationModel,
+         SourceRegistrationModel.id == SourceItemModel.registration_id)
+         .where(SourceRegistrationModel.active.is_(True), SourceItemModel.missing_upstream.is_(False))
+         .order_by(SourceItemModel.id).limit(500))
+    if registration_id is not None:
+        q = q.where(SourceItemModel.registration_id == registration_id)
+    rows = (await session.execute(q)).scalars().all()
+    units, prov = unit_candidates_mod.build_units([unit_candidates_mod.StoredItem(
+        str(r.id), str(r.registration_id), r.content, r.content_sha256, r.missing_upstream) for r in rows])
+    return unit_candidates_mod.find_candidates(units, prov, related_threshold=related_threshold)
 
 
 @router.post("/{rid}/sync")

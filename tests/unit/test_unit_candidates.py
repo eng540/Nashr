@@ -1,0 +1,171 @@
+"""Stored source items (real SQLite rows) -> units -> review-only typed candidates.
+Candidates are heuristic and unlabeled; these tests prove plumbing, provenance, gating and
+that classify_pair semantics are unchanged. They are NOT quality evidence."""
+from datetime import datetime, timezone
+from uuid import uuid4
+
+import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from app.domain.knowledge_model import classify_pair, similarity
+from app.domain.unit_candidates import MAX_UNITS, StoredItem, build_units, find_candidates
+from app.infrastructure.database.models import SourceItemModel, SourceRegistrationModel
+from tests.unit.test_source_model_constraints import _SyncAsAsync
+
+DUP = "الخرسانة المسلحة تحتاج معالجة بالماء لمدة سبعة ايام بعد الصب"
+NEG = "الخرسانة المسلحة لا تحتاج ابدا معالجة بالماء لمدة سبعة ايام بعد الصب"
+NEG_SHORT = "الخرسانة المسلحة لا تحتاج معالجة بالماء لمدة سبعة ايام بعد الصب"
+REL_A = "محكمة التمييز الاردنية تصدق على حكم الاعدام بحق منفذي هجوم كنيسة حمود"
+REL_B = "الاردن حكم نهائي بالاعدام لمنفذي هجوم كنيسة حمود صادقت محكمة التمييز عليه"
+UNREL = "اسعار النفط ترتفع قليلا في تعاملات اليوم مع توقعات بزيادة الطلب"
+
+
+def _seed(eng):
+    ids = {}
+    with Session(eng) as s:
+        for name, active in (("r1", True), ("r2", True), ("off", False)):
+            r = SourceRegistrationModel(id=uuid4(), connector_kind="rss", locator=f"https://e.org/{name}",
+                                        display_name=name, active=active)
+            s.add(r); ids[name] = r.id
+        s.flush()
+
+        def item(reg, ext, content, missing=False):
+            i = SourceItemModel(id=uuid4(), registration_id=ids[reg], external_id=ext, title="t", content=content,
+                                content_sha256="sha-" + ext, mime_type="text/plain", missing_upstream=missing,
+                                updated_at=datetime.now(timezone.utc))
+            s.add(i); ids[ext] = i.id
+        item("r1", "a", f"{DUP}. {UNREL}.")
+        item("r2", "b", f"{DUP}. {REL_A}.")           # duplicate of a's first sentence + related with c
+        item("r2", "c", f"{NEG}. {REL_B}.")           # contradicts a/b's first sentence, related to b's second
+        item("r1", "gone", DUP, missing=True)          # missing upstream: must be skipped
+        item("off", "hidden", DUP)                     # inactive registration: must be excluded
+        s.commit()
+    return ids
+
+
+@pytest.fixture
+def seeded(tmp_path):
+    eng = create_engine(f"sqlite:///{tmp_path}/t.db")
+    SourceRegistrationModel.__table__.create(eng)
+    SourceItemModel.__table__.create(eng)
+    return eng, _seed(eng)
+
+
+async def _client(eng, monkeypatch, open_=True):
+    from app.api import source_registrations as api
+    from app.infrastructure.database.session import get_session
+    if open_:
+        monkeypatch.setenv("NASHR_SOURCE_INGEST_ALLOW_OPEN", "1")
+    s = Session(eng)
+    app = FastAPI(); app.include_router(api.router)
+    app.dependency_overrides[get_session] = lambda: _SyncAsAsync(s)
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://t"), s
+
+
+@pytest.mark.asyncio
+async def test_store_to_unit_to_candidate_with_real_rows_and_provenance(seeded, monkeypatch):
+    eng, ids = seeded
+    ac, s = await _client(eng, monkeypatch)
+    async with ac:
+        r = await ac.get("/api/source-registrations/candidates")
+    s.close()
+    assert r.status_code == 200
+    body = r.json()
+    assert body["heuristic_version"] == "unit-candidates-v1" and body["truncated"] is False
+    kinds = {}
+    for c in body["candidates"]:
+        assert c["review_only"] is True
+        items = {e["item_id"] for e in c["evidence"]}
+        assert len(items) == 2                        # cross-item only
+        assert str(ids["gone"]) not in items and str(ids["hidden"]) not in items
+        for e in c["evidence"]:                       # provenance traces to the real row
+            assert e["content_sha256"] == "sha-" + next(k for k in ("a", "b", "c") if str(ids[k]) == e["item_id"])
+            assert e["registration_id"] in {str(ids["r1"]), str(ids["r2"])}
+        kinds.setdefault(c["kind"], []).append(c)
+    assert "duplicates" in kinds and "contradicts" in kinds and "possibly_related" in kinds
+    assert all(c["similarity"] >= 0.9 for c in kinds["duplicates"])
+    assert all(c["similarity"] < 0.9 for c in kinds["possibly_related"])
+
+
+@pytest.mark.asyncio
+async def test_inactive_missing_and_registration_filter(seeded, monkeypatch):
+    eng, ids = seeded
+    ac, s = await _client(eng, monkeypatch)
+    async with ac:
+        r = await ac.get(f"/api/source-registrations/candidates?registration_id={ids['r1']}")
+        bad = await ac.get("/api/source-registrations/candidates?related_threshold=0.1")
+    s.close()
+    assert r.json()["candidates"] == []               # one registration alone has no cross-item pair here
+    assert bad.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_candidates_route_is_gated(monkeypatch):
+    from app.api import source_registrations as api
+    from app.infrastructure.database.session import get_session
+    monkeypatch.delenv("NASHR_AUTH_PASSWORD", raising=False)
+    monkeypatch.delenv("NASHR_SOURCE_INGEST_ALLOW_OPEN", raising=False)
+    app = FastAPI(); app.include_router(api.router)
+
+    async def none():
+        yield None
+    app.dependency_overrides[get_session] = none
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as ac:
+        assert (await ac.get("/api/source-registrations/candidates")).status_code == 503
+        monkeypatch.setenv("NASHR_AUTH_PASSWORD", "pw")
+        assert (await ac.get("/api/source-registrations/candidates")).status_code == 401  # no session cookie
+    monkeypatch.setenv("RAILWAY_ENVIRONMENT", "production")
+    monkeypatch.delenv("NASHR_AUTH_PASSWORD")
+    monkeypatch.setenv("NASHR_SOURCE_INGEST_ALLOW_OPEN", "1")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as ac:
+        assert (await ac.get("/api/source-registrations/candidates")).status_code == 503  # open flag ignored in prod
+
+
+def test_classify_semantics_unchanged_and_related_tier_is_separate():
+    texts = [DUP, NEG, REL_A, REL_B, UNREL, DUP + " كلمة"]
+    items = [StoredItem(f"i{n}", "r", t, "h") for n, t in enumerate(texts)]
+    units, prov = build_units(items)
+    res = find_candidates(units, prov)
+    by_pair = {(c["evidence"][0]["unit_id"], c["evidence"][1]["unit_id"]): c["kind"] for c in res["candidates"]}
+    for i, a in enumerate(units):
+        for b in units[i + 1:]:
+            expected = classify_pair(a.text, b.text)
+            got = by_pair.get((a.id, b.id)) or by_pair.get((b.id, a.id))
+            if expected:
+                assert got == expected
+            else:
+                assert got in (None, "possibly_related")
+                if got:
+                    assert similarity(a.text, b.text) >= 0.3
+    assert any(k == "possibly_related" for k in by_pair.values())
+
+
+def test_build_units_rules_and_determinism():
+    it = [StoredItem("z", "r", "كيف احسب كمية حديد التسليح للسقف؟ قصير. " + DUP, "h"),
+          StoredItem("m", "r", DUP, "h", missing_upstream=True)]
+    u1, _ = build_units(it); u2, _ = build_units(list(reversed(it)))
+    assert [x.id for x in u1] == [x.id for x in u2] == ["z:0", "z:1"]
+    assert [x.kind for x in u1] == ["question", "statement"]   # never labelled 'fact'
+
+
+def test_unit_cap_is_reported():
+    items = [StoredItem(f"i{n:04d}", "r", f"جملة رقم {n} تحتاج الى مراجعة بشرية قبل اي استخدام", "h") for n in range(MAX_UNITS + 5)]
+    units, prov = build_units(items)
+    res = find_candidates(units, prov)
+    assert res["truncated"] is True and res["unit_count"] == MAX_UNITS
+
+
+def test_known_limit_single_negation_word_scores_as_duplicate():
+    """Synthetic, documents unchanged classify_pair behaviour: inserting only 'لا' in an 11-word
+    sentence gives Jaccard 0.917, and the >=0.9 duplicate check runs before the contradiction check,
+    so a flipped claim is reported as 'duplicates'. Reported to the owner; not changed here."""
+    assert classify_pair(DUP, NEG_SHORT) == "duplicates"
+
+
+def test_cross_item_only_default_and_opt_in():
+    units, prov = build_units([StoredItem("one", "r", f"{DUP}. {DUP} ايضا.", "h")])
+    assert find_candidates(units, prov)["candidates"] == []                        # same item: skipped
+    assert find_candidates(units, prov, cross_item_only=False)["candidates"] != []
