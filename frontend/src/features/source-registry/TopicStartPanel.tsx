@@ -5,6 +5,16 @@ import { sourceRegistryApi } from "./sourceRegistryApi";
 
 const MAX_TOPIC = 500;
 
+/** The UI owns the Arabic text; only the blocker code is read from the server, never its message. */
+export function blockerText(code: string | undefined): string {
+  if (code === "bad_topic") return "الموضوع فارغ أو طويل جدًا.";
+  if (code === "provider_not_configured") return "مزود الاكتشاف غير مفعّل.";
+  if (code === "provider_timeout") return "انتهت مهلة مزود الاكتشاف.";
+  if (code === "provider_unavailable") return "مزود الاكتشاف غير متاح حاليًا.";
+  if (code && code.startsWith("provider_invalid_")) return "رد المزود لا يطابق العقد المطلوب، فلم يُعرض.";
+  return "تعذر تنفيذ البحث الآن.";
+}
+
 /** M3 topic start. Review-only: the sources are what a provider returned and are NOT verified here. */
 export function TopicStartPanel() {
   const [topic, setTopic] = useState("");
@@ -22,7 +32,7 @@ export function TopicStartPanel() {
       {run.isError ? <p role="alert" className="text-sm text-rose-700">{(run.error as Error).message}</p> : null}
       {blocked ? (
         <p role="alert" className="rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900" data-testid="topic-blocker">
-          {run.data?.blocker && /[\u0600-\u06FF]/.test(run.data.blocker.message) ? run.data.blocker.message : "تعذر تنفيذ البحث الآن."} لا يتأثر الاستيراد ولا بنك المصادر.
+          {blockerText(run.data?.blocker?.code)} لا يتأثر الاستيراد ولا بنك المصادر.
         </p>
       ) : null}
       {run.data?.status === "ok" ? (
@@ -32,7 +42,7 @@ export function TopicStartPanel() {
               <p className="font-semibold">{o.question}</p>
               <p className="mt-1 text-slate-600">{o.rationale}</p>
               <ul className="mt-2 space-y-1 text-xs text-slate-500">
-                {o.sources.map((s) => <li key={s.url} className="break-all">{s.title}: <a href={s.url} target="_blank" rel="noopener noreferrer" className="underline" dir="ltr">{s.url}</a></li>)}
+                {o.sources.map((s, k) => <li key={`${k}-${s.url}`} className="break-all">{s.title}: <a href={s.url} target="_blank" rel="noopener noreferrer" className="underline" dir="ltr">{s.url}</a></li>)}
               </ul>
             </li>
           ))}

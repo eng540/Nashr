@@ -22,7 +22,7 @@ test("topic start: five fixture opportunities, then an outage blocker", async ({
   await panel.getByLabel("الموضوع").fill("تعطل");
   await panel.getByRole("button", { name: "اقترح فرصًا" }).click();
   const b = p.getByTestId("topic-blocker");
-  await expect(b).toContainText("غير متاح");
+  await expect(b).toContainText("غير متاح حاليًا");
   await expect(b).not.toContainText("internal detail");
   await expect(p.getByTestId("topic-results")).toHaveCount(0);   // the blocker replaces the earlier results
   await b.scrollIntoViewIfNeeded();
