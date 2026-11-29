@@ -1227,6 +1227,7 @@ class NashrAgentTaskModel(Base):
 
 class SourceRegistrationModel(Base):
     __tablename__ = "source_registrations"
+    __table_args__ = (UniqueConstraint("connector_kind", "locator", name="uq_source_registration_locator"),)
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     connector_kind: Mapped[str] = mapped_column(String(40), nullable=False)
     locator: Mapped[str] = mapped_column(String(2000), nullable=False)
@@ -1242,6 +1243,7 @@ class SourceRegistrationModel(Base):
 
 class SourceItemModel(Base):
     __tablename__ = "source_items"
+    __table_args__ = (UniqueConstraint("registration_id", "external_id", name="uq_source_item_external"),)
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
     registration_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("source_registrations.id", ondelete="CASCADE"), nullable=False)
     external_id: Mapped[str] = mapped_column(String(2000), nullable=False)

@@ -55,7 +55,7 @@ def _units(store, reg_ids):
     return out
 
 
-def test_full_cycle_over_four_arabic_connectors():
+def test_pipeline_over_four_arabic_connectors():
     store = MemoryStore()
     regs = {
         "rss": _reg("rss", "https://example.org/feed"),
@@ -94,7 +94,10 @@ def test_full_cycle_over_four_arabic_connectors():
     assert any({a.split("::")[0], b.split("::")[0]} == {"a1", "manual-docx"} for a, b, _ in dup)
     # contradiction: the negated claim in the text note
     assert classify_pair(FACT, FACT_NEG) == "contradicts"
-    assert classify_pair(FACT, FACT) == "duplicates"
+    assert classify_pair(FACT, FACT.replace("ايام", "أيام")) == "duplicates"  # hamza variant normalizes
+    # Documented limitation, not a success: one inserted word drops Jaccard to 0.875, below the
+    # 0.9 duplicate threshold, so a reworded near-duplicate is reported as "extends".
+    assert classify_pair(FACT, "الخرسانة المسلحة تحتاج الى معالجة بالماء سبعة ايام") == "extends"
     assert classify_pair(FACT, "الاسمنت البورتلاندي ينتج من الحجر الجيري") is None
 
     findings = discover(units)

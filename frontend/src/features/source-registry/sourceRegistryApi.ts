@@ -17,17 +17,48 @@ export const URL_KINDS = ["rss", "web"] as const;
 export const FILE_KINDS = ["text", "docx", "epub"] as const;
 const BASE = "/api/source-registrations";
 
-/** The backend returns detail as a string, a {code,message} object, or a validation list. */
+/** Arabic text for every backend reason code (kept in step with app/domain/source_errors.py by a Python test). */
+export const CODE_MESSAGES: Record<string, string> = {
+  URL_NOT_ALLOWED: "العنوان ليس عنوان http(s) عامًّا يمكن جلبه.",
+  DNS_FAILED: "تعذّر تحديد عنوان الخادم في الوقت المناسب. أعد المحاولة بعد قليل.",
+  FETCH_TIMEOUT: "استغرق المصدر وقتًا طويلًا في الرد.",
+  FETCH_HTTP_ERROR: "ردّ المصدر بخطأ.",
+  FETCH_FAILED: "تعذّر الوصول إلى المصدر.",
+  TOO_LARGE: "حجم المحتوى أكبر من الحد المسموح.",
+  TOO_MANY_REDIRECTS: "أعاد المصدر التوجيه مرات كثيرة.",
+  ENCODING_UNSUPPORTED: "ترميز النص غير مدعوم أو لم يُحدَّد. اختر ترميزًا من القائمة.",
+  CONTENT_UNREADABLE: "تعذّرت قراءة المحتوى بالصيغة المتوقعة.",
+  CONTENT_EMPTY: "لم يُعثر على نص مقروء في المحتوى.",
+  ARCHIVE_REJECTED: "الأرشيف يتجاوز حدود الحجم أو نسبة الضغط أو عدد الملفات.",
+  DUPLICATE_ID: "يحتوي المصدر عناصر بالمعرّف نفسه.",
+  INVALID_ITEM: "عنصر مستورد بلا معرّف ثابت.",
+  STORAGE_ERROR: "فشل حفظ النتائج ولم يتغيّر شيء.",
+  INTERNAL_ERROR: "فشلت المزامنة بشكل غير متوقع ولم يتغيّر شيء.",
+};
+
+export function reasonText(code: string | null): string {
+  return code ? CODE_MESSAGES[code] ?? CODE_MESSAGES.INTERNAL_ERROR : "فشلت المزامنة.";
+}
+
+const STATUS_MESSAGES: Record<number, string> = {
+  401: "انتهت الجلسة. سجّل الدخول مرة أخرى ثم أعد المحاولة.",
+  403: "رُفض الطلب لأنه لم يبدأ من صفحة Nashr نفسها. أعد تحميل الصفحة.",
+  404: "المصدر غير موجود.",
+  409: "هذا المصدر مسجّل مسبقًا، أو لا يناسب نوعه هذه العملية.",
+  413: "حجم الملف أكبر من الحد المسموح (20 ميغابايت).",
+  503: "استيراد المصادر معطّل حتى تُضبط المصادقة على الخادم.",
+};
+
+/** Always Arabic. The backend's string details are English or about other pages (e.g. connections),
+ *  so they are never shown; only status and reason code are mapped. */
 export function errorText(status: number, payload: unknown): string {
   const detail = (payload as { detail?: unknown } | null)?.detail;
-  if (typeof detail === "string") return detail;
   if (detail && typeof detail === "object" && !Array.isArray(detail)) {
-    const m = (detail as { message?: unknown }).message;
-    if (typeof m === "string") return m;
+    const code = (detail as { code?: unknown }).code;
+    if (typeof code === "string" && code in CODE_MESSAGES) return CODE_MESSAGES[code];
   }
-  if (status === 503) return "استيراد المصادر معطّل حتى تُضبط المصادقة على الخادم.";
-  if (status === 401) return "انتهت الجلسة. سجّل الدخول مرة أخرى.";
-  return "تعذر تنفيذ العملية.";
+  if (status === 422) return "تعذّر قبول المدخلات. تحقق من النوع والرابط.";
+  return STATUS_MESSAGES[status] ?? "تعذر تنفيذ العملية.";
 }
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {

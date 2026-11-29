@@ -335,3 +335,12 @@ def test_dns_saturation_fails_fast_without_queue_growth(monkeypatch):
     assert source_fetch._dns_slots._value == slots_before      # released on real completion
     monkeypatch.setattr(source_fetch, "_getaddrinfo", lambda h, p: [(2, 1, 6, "", ("93.184.216.34", p))])
     assert source_fetch.resolve_public("https://example.org/") == "93.184.216.34"  # recovers
+
+
+def test_ui_arabic_map_covers_every_backend_reason_code():
+    import pathlib, re
+    from app.domain.source_errors import MESSAGES
+    ts = (pathlib.Path(__file__).parents[2] / "frontend/src/features/source-registry/sourceRegistryApi.ts").read_text()
+    block = ts[ts.index("CODE_MESSAGES"):ts.index("export function reasonText")]
+    ui_codes = set(re.findall(r"^\s+([A-Z_]+):", block, re.M))
+    assert ui_codes == set(MESSAGES)

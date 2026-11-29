@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { PageHeader } from "../../shared/components/ui";
-import { FILE_KINDS, URL_KINDS, sourceRegistryApi, type SourceRegistration } from "./sourceRegistryApi";
+import { FILE_KINDS, URL_KINDS, reasonText, sourceRegistryApi, type SourceRegistration } from "./sourceRegistryApi";
 
 const KIND_LABELS: Record<string, string> = {
   rss: "تغذية RSS/Atom", web: "صفحة ويب", text: "ملف نصي", docx: "ملف Word", epub: "كتاب EPUB",
@@ -52,7 +52,7 @@ function Row({ row }: { row: SourceRegistration }) {
         <div><dt className="text-xs text-slate-500">اختفت من المصدر</dt><dd>{row.missing_upstream_count}</dd></div>
         <div><dt className="text-xs text-slate-500">إخفاقات متتالية</dt><dd>{row.consecutive_failures}</dd></div>
       </dl>
-      {failed ? <p role="alert" className="mt-3 text-sm text-rose-700">{row.last_error_message ?? "فشلت المزامنة."} العناصر المحفوظة سابقًا لم تتغيّر.</p> : null}
+      {failed ? <p role="alert" className="mt-3 text-sm text-rose-700">{reasonText(row.last_error)} العناصر المحفوظة سابقًا لم تتغيّر.</p> : null}
       {row.missing_upstream_count > 0 ? <p className="mt-2 text-xs text-slate-600">العناصر التي اختفت من المصدر تبقى محفوظة ومعلَّمة، ولا تُحذف.</p> : null}
       {requestError ? <p role="alert" className="mt-3 text-sm text-rose-700">{requestError.message}</p> : null}
       <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -69,9 +69,11 @@ function Row({ row }: { row: SourceRegistration }) {
                 </select>
               </label>
             ) : null}
-            <input ref={fileInput} type="file" aria-label={`رفع ملف لـ ${row.display_name}`} disabled={busy} className="text-sm"
-              onChange={(e) => { const f = e.target.files?.[0]; if (f) upload.mutate(f); }} />
-            {upload.isPending ? <span role="status" className="text-sm">جارٍ الرفع...</span> : null}
+            <label className={`cursor-pointer rounded-lg border px-3 py-2 text-sm font-semibold ${busy ? "opacity-50" : ""}`}>
+              {upload.isPending ? "جارٍ الرفع..." : "اختيار ملف ورفعه"}
+              <input ref={fileInput} type="file" aria-label={`رفع ملف لـ ${row.display_name}`} disabled={busy} className="sr-only"
+                onChange={(e) => { const f = e.target.files?.[0]; if (f) upload.mutate(f); }} />
+            </label>
           </>
         )}
       </div>
