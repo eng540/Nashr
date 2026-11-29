@@ -5,8 +5,8 @@ const BASE = process.env.REAL_BACKEND_URL;
 test.skip(!BASE, "REAL_BACKEND_URL not set");
 test.use({ baseURL: BASE });
 
-const FILE_A = "الخرسانة المسلحة تحتاج معالجة بالماء لمدة سبعة ايام بعد الصب.\nأسعار النفط ترتفع قليلا في تعاملات اليوم مع توقعات بزيادة الطلب.\n";
-const FILE_B = "الخرسانة المسلحة لا تحتاج معالجة بالماء لمدة سبعة ايام بعد الصب.\nمحكمة التمييز الاردنية تصدق على حكم الاعدام بحق منفذي هجوم كنيسة حمود.\n";
+const FILE_A = "الخرسانة المسلحة تحتاج معالجة بالماء لمدة سبعة ايام بعد الصب.\nأسعار النفط ترتفع قليلا في تعاملات اليوم مع توقعات بزيادة الطلب.\nكيف أسجل مصدرا جديدا للمزامنة الاسبوعية؟\n";
+const FILE_B = "الخرسانة المسلحة لا تحتاج معالجة بالماء لمدة سبعة ايام بعد الصب.\nمحكمة التمييز الاردنية تصدق على حكم الاعدام بحق منفذي هجوم كنيسة حمود.\nكيف أسجل مصدرا جديدا للمزامنة الاسبوعية؟\n";
 
 async function addSource(page: import("@playwright/test").Page, name: string, content: string) {
   await page.getByLabel("النوع").selectOption("text");
@@ -33,10 +33,16 @@ test("stored items -> candidates panel in the browser against the real backend",
   await expect(page.getByTestId("candidate").first()).toBeVisible();
   const texts = await page.getByTestId("candidate").allInnerTexts();
   expect(texts.some((t) => t.includes("صياغة شبه متطابقة مع اختلاف في النفي"))).toBeTruthy();
+  const findings = await page.getByTestId("finding").allInnerTexts();
+  expect(findings.some((t) => t.includes("سؤال متكرر محتمل") && t.includes("مصدر-أ") && t.includes("مصدر-ب"))).toBeTruthy();
+  expect(findings.some((t) => t.includes("لم تُفحص الإجابة"))).toBeTruthy();
+  await expect(page.getByText("لم تُفحص الإجابات إطلاقًا")).toBeVisible();
   expect(calls.every((c) => c.startsWith("GET ") || c === "GET /api/source-registrations/candidates")).toBeTruthy();
   await page.getByTestId("candidate").first().scrollIntoViewIfNeeded();
   await page.locator('input[type="file"]').last().focus();
   await page.keyboard.press("Tab");
   await page.screenshot({ path: "/downloads/nashr-review/ui/real-candidates-mobile-2-results-focus.png" }); // viewport only
+  await page.getByTestId("findings").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: "/downloads/nashr-review/ui/real-findings-mobile-3.png" }); // viewport only
   console.log("CANDIDATES", JSON.stringify(texts.map((t) => t.split("\n")[0])));
 });

@@ -2,9 +2,9 @@
 
 Wraps discovery.recurring_questions / knowledge_gaps over units built by unit_candidates.build_units.
 Every finding is an unverified REVIEW candidate with item-level provenance; nothing is merged,
-published or asserted as fact. "Gap" means: no answer was found within the examined subset
-(there is no answer matcher yet, so answered_pairs is empty), not that the question is unanswered
-anywhere. Single-source claims are not produced: stored units are 'statement', not verified
+published or asserted as fact. Questions are NOT concluded to be gaps: there is no answer matcher
+(answered_pairs is empty), so the answer was not checked at all, even within the examined subset;
+they are reported as "question_needs_answer_review". Single-source claims are not produced: stored units are 'statement', not verified
 'fact'/'argument', and that path is O(n^2) similarity.
 """
 from app.domain import discovery
@@ -14,7 +14,8 @@ MAX_QUESTIONS = 300        # recurring_questions is O(q^2): bounded, truncation 
 MAX_FINDINGS = 100
 
 _NOTE = {"recurring_question": "similar question seen more than once in the examined subset",
-         "knowledge_gap": "no answer found within the examined subset (no answer matcher exists yet)"}
+         "question_needs_answer_review": "question candidate needing answer review; answer NOT checked (no answer matcher exists)"}
+_CATEGORY = {"knowledge_gap": "question_needs_answer_review"}  # no gap conclusion is possible without an answer matcher
 
 
 def discover_from_items(items: list[StoredItem], *, max_findings: int = MAX_FINDINGS) -> dict:
@@ -28,8 +29,9 @@ def discover_from_items(items: list[StoredItem], *, max_findings: int = MAX_FIND
     findings = discovery.recurring_questions(scoped) + discovery.knowledge_gaps(scoped, set())
     out = []
     for f in findings[:max_findings]:
-        out.append({"category": f.category, "summary": f.summary, "review_only": True,
-                    "note": _NOTE[f.category],
+        cat = _CATEGORY.get(f.category, f.category)
+        out.append({"category": cat, "summary": f.summary, "review_only": True,
+                    "note": _NOTE[cat], "answer_checked": False,
                     "evidence": [{"unit_id": uid, "item_id": prov[uid].item_id,
                                   "registration_id": prov[uid].registration_id,
                                   "content_sha256": prov[uid].content_sha256} for uid in f.evidence]})

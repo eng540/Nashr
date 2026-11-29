@@ -33,6 +33,12 @@ for (const [label, size] of [["desktop", { width: 1280, height: 900 }], ["mobile
     expect(kinds).toContain("polarity_conflict");
     await expect(page.getByText("صياغة شبه متطابقة مع اختلاف في النفي")).toHaveCount(kinds.filter((k: string) => k === "polarity_conflict").length);
     await expect(page.getByText("مدونة أ").first()).toBeVisible();
+    const fl = page.getByTestId("finding");
+    await expect(fl).toHaveCount(payload.discovery.findings.length);
+    await expect(page.getByText("لم تُفحص الإجابات إطلاقًا")).toBeVisible();
+    await expect(page.getByText("سؤال يحتاج مراجعة الإجابة (لم تُفحص الإجابة)").first()).toBeVisible();
+    for (const raw of ["knowledge_gap", "question_needs_answer_review", "recurring_question"]) await expect(page.getByText(raw)).toHaveCount(0);
+    await expect(page.getByText(/فجوة معرفية/)).toHaveCount(0);   // no gap conclusion is drawn
     for (const raw of ["polarity_conflict", "possibly_related", "duplicates", "contradicts"]) await expect(page.getByText(raw)).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
     expect(calls.every((c) => c.startsWith("GET "))).toBeTruthy();

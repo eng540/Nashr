@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { PageHeader } from "../../shared/components/ui";
-import { FILE_KINDS, URL_KINDS, reasonText, sourceRegistryApi, type SourceRegistration, type UnitCandidate } from "./sourceRegistryApi";
+import { FILE_KINDS, URL_KINDS, reasonText, sourceRegistryApi, type SourceRegistration, type UnitCandidate, type CandidatesResponse } from "./sourceRegistryApi";
 
 const KIND_LABELS: Record<string, string> = {
   rss: "تغذية RSS/Atom", web: "صفحة ويب", text: "ملف نصي", docx: "ملف Word", epub: "كتاب EPUB",
@@ -25,6 +25,34 @@ export const CANDIDATE_LABELS: Record<string, string> = {
 };
 export function candidateLabel(kind: string): string {
   return CANDIDATE_LABELS[kind] ?? "علاقة محتملة";
+}
+
+export const FINDING_LABELS: Record<string, string> = {
+  recurring_question: "سؤال متكرر محتمل",
+  question_needs_answer_review: "سؤال يحتاج مراجعة الإجابة (لم تُفحص الإجابة)",
+};
+
+function FindingsList({ d, names }: { d: NonNullable<CandidatesResponse["discovery"]>; names: Record<string, string> }) {
+  return (
+    <div className="space-y-2" data-testid="findings">
+      <h3 className="text-sm font-semibold">أسئلة مرشحة للمراجعة</h3>
+      <p role="status" className="text-sm text-slate-500">
+        {d.findings.length === 0 ? "لا توجد أسئلة مرشحة ضمن ما فُحص." : `يعرض ${d.findings.length} من ${d.coverage.findings_found} ضمن ${d.coverage.questions_used} سؤالًا فُحصت فقط. لم تُفحص الإجابات إطلاقًا، فلا يُستنتج أن سؤالًا بلا إجابة.`}
+        {d.limits.units_capped || d.limits.questions_capped || d.limits.findings_capped ? " الفحص مقيّد بحدود للحماية، فقد لا يكون شاملًا." : ""}
+      </p>
+      <ul className="space-y-2">
+        {d.findings.map((f) => (
+          <li key={`${f.category}|${f.evidence.map((e) => e.unit_id).join(",")}`} className="rounded-lg border bg-white p-3 text-sm" data-testid="finding">
+            <p className="font-semibold">{FINDING_LABELS[f.category] ?? "عنصر للمراجعة"}</p>
+            <p className="mt-1">{f.summary}</p>
+            <p className="mt-1 text-xs text-slate-500">
+              المصادر: {Array.from(new Set(f.evidence.map((e) => names[e.registration_id] ?? "مصدر محذوف"))).join("، ")}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 function CandidatesPanel({ names }: { names: Record<string, string> }) {
@@ -62,6 +90,7 @@ function CandidatesPanel({ names }: { names: Record<string, string> }) {
               </li>
             ))}
           </ul>
+          {q.data.discovery ? <FindingsList d={q.data.discovery} names={names} /> : null}
         </div>
       ) : null}
     </section>

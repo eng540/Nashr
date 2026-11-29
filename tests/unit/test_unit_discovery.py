@@ -19,10 +19,12 @@ def test_recurring_question_across_items_has_provenance_and_review_flag():
     assert r["review_only"] is True
 
 
-def test_gap_is_scoped_to_examined_subset_and_statements_are_not_claims():
+def test_unanswered_question_is_review_candidate_not_gap_conclusion():
     r = ud.discover_from_items([_it(1, "r1", Q), _it(2, "r1", "The sync job runs every night at midnight.")])
     cats = [f["category"] for f in r["findings"]]
-    assert cats == ["knowledge_gap"] and "examined subset" in r["findings"][0]["note"]
+    f = r["findings"][0]
+    assert cats == ["question_needs_answer_review"] and f["answer_checked"] is False
+    assert "NOT checked" in f["note"] and "knowledge_gap" not in str(r)
 
 
 def test_missing_upstream_items_skipped_and_empty_input():
@@ -36,7 +38,7 @@ def test_bounds_reported(monkeypatch):
     items = [_it(i, "r1", f"What is topic number {i} about in this source material?") for i in range(5)]
     r = ud.discover_from_items(items)
     assert r["limits"]["questions_capped"] is True and r["coverage"]["questions_used"] == 2
-    assert sum(f["category"] == "knowledge_gap" for f in r["findings"]) == 2  # only the kept questions are analysed
+    assert sum(f["category"] == "question_needs_answer_review" for f in r["findings"]) == 2  # only the kept questions are analysed
     r = ud.discover_from_items(items, max_findings=1)
     assert len(r["findings"]) == 1 and r["limits"]["findings_capped"] is True
 
@@ -87,3 +89,15 @@ async def test_route_findings_opt_in_inactive_and_missing_excluded(tmp_path, mon
     assert len(rec) == 1
     assert {e["item_id"] for e in rec[0]["evidence"]} == {rows["a"], rows["b"]}
     assert rows["gone"] not in str(d) and rows["hid"] not in str(d)
+
+
+def test_question_with_actual_answer_in_same_set_is_not_called_unanswered():
+    ans = "Concrete must be cured with water for seven days after pouring, per the site spec."
+    q = "How many days does concrete need water curing after pouring it?"
+    r = ud.discover_from_items([_it(1, "r1", q), _it(2, "r2", ans)])
+    f = [x for x in r["findings"] if "answer" in x["category"]]
+    assert len(f) == 1 and f[0]["category"] == "question_needs_answer_review"
+    assert f[0]["answer_checked"] is False and "NOT checked" in f[0]["note"]
+    blob = str(r).lower()
+    assert "knowledge_gap" not in blob and "no answer found" not in blob and "unanswered" not in blob
+    assert ans not in str(r)  # the present answer is neither matched nor claimed absent

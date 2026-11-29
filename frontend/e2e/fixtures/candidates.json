@@ -117,5 +117,90 @@
     }
    ]
   }
- ]
+ ],
+ "discovery": {
+  "review_only": true,
+  "limits": {
+   "units_capped": false,
+   "questions_capped": false,
+   "findings_capped": false,
+   "max_units": 600,
+   "max_questions": 300,
+   "max_findings": 100
+  },
+  "coverage": {
+   "units_total": 3,
+   "units_used": 3,
+   "questions_used": 3,
+   "findings_found": 4
+  },
+  "findings": [
+   {
+    "category": "recurring_question",
+    "summary": "كيف أسجل مصدرا جديدا للمزامنة الاسبوعية؟",
+    "review_only": true,
+    "note": "similar question seen more than once in the examined subset",
+    "answer_checked": false,
+    "evidence": [
+     {
+      "unit_id": "i1:0",
+      "item_id": "i1",
+      "registration_id": "r1",
+      "content_sha256": "s1"
+     },
+     {
+      "unit_id": "i2:0",
+      "item_id": "i2",
+      "registration_id": "r2",
+      "content_sha256": "s2"
+     }
+    ]
+   },
+   {
+    "category": "question_needs_answer_review",
+    "summary": "كيف أسجل مصدرا جديدا للمزامنة الاسبوعية؟",
+    "review_only": true,
+    "note": "question candidate needing answer review; answer NOT checked (no answer matcher exists)",
+    "answer_checked": false,
+    "evidence": [
+     {
+      "unit_id": "i1:0",
+      "item_id": "i1",
+      "registration_id": "r1",
+      "content_sha256": "s1"
+     }
+    ]
+   },
+   {
+    "category": "question_needs_answer_review",
+    "summary": "ما هي مدة معالجة الخرسانة بالماء بعد الصب؟",
+    "review_only": true,
+    "note": "question candidate needing answer review; answer NOT checked (no answer matcher exists)",
+    "answer_checked": false,
+    "evidence": [
+     {
+      "unit_id": "i1:1",
+      "item_id": "i1",
+      "registration_id": "r1",
+      "content_sha256": "s1"
+     }
+    ]
+   },
+   {
+    "category": "question_needs_answer_review",
+    "summary": "كيف أسجل مصدرا جديدا للمزامنة الاسبوعية؟",
+    "review_only": true,
+    "note": "question candidate needing answer review; answer NOT checked (no answer matcher exists)",
+    "answer_checked": false,
+    "evidence": [
+     {
+      "unit_id": "i2:0",
+      "item_id": "i2",
+      "registration_id": "r2",
+      "content_sha256": "s2"
+     }
+    ]
+   }
+  ]
+ }
 }

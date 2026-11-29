@@ -20,7 +20,17 @@ export type UnitCandidate = {
   kind: "duplicates" | "contradicts" | "extends" | "possibly_related" | "polarity_conflict" | string;
   similarity: number; review_only: boolean; evidence: [CandidateEvidence, CandidateEvidence];
 };
+export type DiscoveryFinding = {
+  category: "recurring_question" | "question_needs_answer_review" | string; summary: string; review_only: boolean;
+  answer_checked: boolean; note: string; evidence: { unit_id: string; item_id: string; registration_id: string; content_sha256: string }[];
+};
+export type DiscoveryBlock = {
+  review_only: boolean; findings: DiscoveryFinding[];
+  limits: { units_capped: boolean; questions_capped: boolean; findings_capped: boolean };
+  coverage: { units_total: number; units_used: number; questions_used: number; findings_found: number };
+};
 export type CandidatesResponse = {
+  discovery?: DiscoveryBlock;
   heuristic_version: string; related_threshold: number; unit_count: number; truncated: boolean; candidates: UnitCandidate[];
   limits: { units_capped: boolean; pairs_capped: boolean; candidates_capped: boolean; items_capped: boolean };
   coverage: { units_total: number; units_used: number; pairs_examined: number; candidates_found: number; items_with_units: number; items_with_units_used: number; items_compared: number; pairs_eligible: number; items_loaded: number };
@@ -86,7 +96,7 @@ export const sourceRegistryApi = {
   list: () => call<SourceRegistration[]>(BASE),
   register: (body: { connector_kind: string; locator: string; display_name: string }) =>
     call<SourceRegistration>(BASE, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
-  candidates: () => call<CandidatesResponse>(`${BASE}/candidates`),
+  candidates: () => call<CandidatesResponse>(`${BASE}/candidates?include_findings=true`),
   sync: (id: string) => call<SourceRegistration & { counts: Record<string, number> }>(`${BASE}/${id}/sync`, { method: "POST" }),
   upload: (id: string, file: File, charset?: string) => {
     const form = new FormData();
