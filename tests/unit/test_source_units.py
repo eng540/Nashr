@@ -60,6 +60,41 @@ async def test_every_base_type_and_a_registered_custom_type_store_with_a_referen
 
 
 @pytest.mark.asyncio
+async def test_unit_length_boundary_4000_ok_4001_refused(env):
+    s, ix = env
+    body = "ن" * 4001 + " "
+    it = s.s.get(SourceItemModel, ix["i_a2"]); it.content = body; it.content_sha256 = hashlib.sha256(body.encode()).hexdigest(); s.s.commit()
+    assert su.MAX_UNIT_CHARS == 4000 and len(body) == 4002
+    ok = await su.add_unit(s, ix["i_a2"], "fact", 0, 4000)
+    assert len(ok.text) == 4000
+    with pytest.raises(su.UnitError) as e:
+        await su.add_unit(s, ix["i_a2"], "fact", 0, 4001)
+    assert e.value.code == "SPAN_INVALID"
+    with pytest.raises(su.UnitError) as e:
+        await su.add_unit(s, ix["i_a2"], "quote", 1, 4002)       # 4001 chars from offset 1, still too long
+    assert e.value.code == "SPAN_INVALID"
+    assert (await su.add_unit(s, ix["i_a2"], "quote", 1, 4001)).text == "ن" * 4000
+
+
+@pytest.mark.asyncio
+async def test_items_with_units_cannot_be_deleted_and_nothing_is_lost(env):
+    """Retention contract: no silent knowledge loss. FK is RESTRICT (SQLite enforced here via PRAGMA, PG proven separately)."""
+    s, ix = env
+    s.s.execute(text("PRAGMA foreign_keys=ON")); s.s.commit()
+    a = await su.add_unit(s, ix["i_a"], "fact", 0, 10); b = await su.add_unit(s, ix["i_b"], "fact", 0, 10)
+    await su.add_relation(s, a.id, b.id, "contradicts")
+    for target in (SourceItemModel, SourceRegistrationModel):
+        row = s.s.get(target, ix["i_a"] if target is SourceItemModel else ix["a"])
+        with pytest.raises(IntegrityError):
+            s.s.delete(row); s.s.commit()
+        s.s.rollback()
+    assert s.s.query(SourceUnitModel).count() == 2 and s.s.query(SourceUnitRelationModel).count() == 1
+    assert (await su.reference_of(s, a)).state == "ok"
+    # an item without units is still deletable (the restriction is only about derived knowledge)
+    s.s.delete(s.s.get(SourceItemModel, ix["i_a2"])); s.s.commit()
+
+
+@pytest.mark.asyncio
 async def test_rejections(env):
     s, ix = env
     cases = [(dict(unit_type="nonsense", start=0, end=5), "UNIT_TYPE_UNKNOWN"), (dict(unit_type="fact", start=5, end=5), "SPAN_INVALID"),
@@ -144,6 +179,8 @@ def test_migration_0091_is_single_head_and_matches_the_vocabulary():
     assert sd.get_heads() == ["0091_source_units"]
     spec = importlib.util.spec_from_file_location("m0091", root / "alembic/versions/0091_source_units.py")
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    fk = next(iter(SourceUnitModel.__table__.c.item_id.foreign_keys))
+    assert fk.ondelete == "RESTRICT" and "ondelete='RESTRICT'" in (root / "alembic/versions/0091_source_units.py").read_text()
     assert m.down_revision == "0090_source_registrations" and tuple(m.KINDS) == tuple(RELATION_KINDS)
     ck = next(c for c in SourceUnitRelationModel.__table__.constraints if getattr(c, "name", "") == "ck_source_unit_relations_kind")
     assert all(f"'{k}'" in str(ck.sqltext) for k in RELATION_KINDS)

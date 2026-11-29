@@ -1278,7 +1278,7 @@ class SourceUnitModel(Base):
         Index("ix_source_units_item_id", "item_id"),
     )
     id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
-    item_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("source_items.id", ondelete="CASCADE"), nullable=False)
+    item_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("source_items.id", ondelete="RESTRICT"), nullable=False)
     unit_type: Mapped[str] = mapped_column(String(41), nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
     span_start: Mapped[int] = mapped_column(Integer, nullable=False)

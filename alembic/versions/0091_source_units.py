@@ -1,6 +1,6 @@
 """Phase 2: stored typed knowledge units over imported source items, and relations between them.
 Additive only: two new tables, no existing table altered or read. Review-only until the owner approves running it
-(isolated temporary PostgreSQL proof only, never the live database). Downgrade drops both tables (they hold only derived rows).
+(isolated temporary PostgreSQL proof only, never the live database). Retention: units are knowledge. Their item FK is RESTRICT, so an item (or its registration) that still has units cannot be deleted by accident; the declared source policy is that items missing upstream are kept and marked, never deleted (no delete route exists). Downgrade drops both tables.
 """
 from alembic import op
 import sqlalchemy as sa
@@ -16,7 +16,7 @@ KINDS = ('supports', 'contradicts', 'extends', 'duplicates', 'answers', 'derived
 def upgrade():
     op.create_table('source_units',
         sa.Column('id', pg.UUID(as_uuid=True), primary_key=True),
-        sa.Column('item_id', pg.UUID(as_uuid=True), sa.ForeignKey('source_items.id', ondelete='CASCADE'), nullable=False),
+        sa.Column('item_id', pg.UUID(as_uuid=True), sa.ForeignKey('source_items.id', ondelete='RESTRICT'), nullable=False),
         sa.Column('unit_type', sa.String(41), nullable=False),
         sa.Column('text', sa.Text(), nullable=False),
         sa.Column('span_start', sa.Integer(), nullable=False),
