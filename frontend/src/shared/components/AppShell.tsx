@@ -6,6 +6,7 @@ const navItems=[
  {to:'/publishing',label:'النشر',icon:'↗',group:'مساحة العمل'},
  {to:'/connections',label:'الحسابات والاتصالات',icon:'◎',group:'مساحة العمل'},
  {to:'/sources/library',label:'المصادر',icon:'▥',group:'الإنتاج'},
+ {to:'/source-registry',label:'المصادر المتصلة',icon:'⇄',group:'الإنتاج'},
  {to:'/production',label:'الإنتاج',icon:'◇',group:'الإنتاج'},
  {to:'/control',label:'إعدادات التوليد المتقدمة',icon:'⚙',group:'الإنتاج'},
 ];
