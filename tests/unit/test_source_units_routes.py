@@ -236,3 +236,31 @@ async def test_item_routes_gated(monkeypatch):
     monkeypatch.delenv("NASHR_SOURCE_INGEST_ALLOW_OPEN")
     async with client(app) as c:
         assert (await c.get(f"/api/source-items/{ix['i_a']}/content")).status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_list_is_newest_first_three_queries_and_text_capped(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import event
+    app, ix, eng = build(monkeypatch)
+    big = "ن" * 3000
+    with Session(eng) as s:
+        it = s.get(SourceItemModel, ix["i_a"]); it.content = big; it.content_sha256 = hashlib.sha256(big.encode()).hexdigest(); s.commit()
+    async with client(app) as c:
+        ids = []
+        for k, (a, b) in enumerate([(0, 10), (10, 20), (20, 3000)]):
+            ids.append((await c.post("/api/source-units", json={"item_id": str(ix["i_a"]), "unit_type": "fact", "span_start": a, "span_end": b}, headers=H)).json()["id"])
+        base = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        with Session(eng) as s:   # explicit, distinct timestamps: ids[1] newest, ids[0] oldest
+            for uid, days in ((ids[0], 0), (ids[2], 1), (ids[1], 2)):
+                s.get(SourceUnitModel, __import__("uuid").UUID(uid)).created_at = base + timedelta(days=days)
+            s.commit()
+        stmts = []
+        event.listen(eng, "before_cursor_execute", lambda *a: stmts.append(a[2]))
+        d = (await c.get("/api/source-units")).json()
+        assert [u["id"] for u in d["units"]] == [ids[1], ids[2], ids[0]]
+        assert len([x for x in stmts if x.lstrip().upper().startswith("SELECT")]) == 3
+        long = next(u for u in d["units"] if u["id"] == ids[2])
+        assert len(long["text"]) == 600 and long["text_truncated"] is True
+        assert next(u for u in d["units"] if u["id"] == ids[0])["text_truncated"] is False
+        assert (await c.get("/api/source-units", params={"limit": 2})).json()["truncated"] is True

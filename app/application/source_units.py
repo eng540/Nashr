@@ -130,19 +130,32 @@ CONTEXT_CHARS = 400
 MAX_LIST = 100
 
 
+LIST_TEXT_CHARS = 600
+
+
 async def list_units(session, limit: int = MAX_LIST) -> dict:
-    """Newest units first, bounded. Each row carries its reference state so a stale unit is visible in the list."""
+    """Newest units first, bounded. Each row carries its reference state so a stale unit is visible in the list.
+    Three queries in total (units, items, registrations), never one per row. Text is cut to LIST_TEXT_CHARS in the list."""
     from sqlalchemy import select
     from app.infrastructure.database.models import SourceRegistrationModel
     n = max(1, min(int(limit), MAX_LIST))
     rows = (await session.execute(select(SourceUnitModel).order_by(SourceUnitModel.created_at.desc(), SourceUnitModel.id).limit(n + 1))).scalars().all()
+    more, rows = len(rows) > n, rows[:n]
+    item_ids = {u.item_id for u in rows}
+    items = {i.id: i for i in (await session.execute(select(SourceItemModel).where(SourceItemModel.id.in_(item_ids)))).scalars().all()} if item_ids else {}
+    reg_ids = {i.registration_id for i in items.values()}
+    regs = {r.id: r for r in (await session.execute(select(SourceRegistrationModel).where(SourceRegistrationModel.id.in_(reg_ids)))).scalars().all()} if reg_ids else {}
     out = []
-    for u in rows[:n]:
-        ref = await reference_of(session, u)
-        reg = await session.get(SourceRegistrationModel, ref.registration_id) if ref.state != "source_missing" else None
-        out.append({"id": str(u.id), "unit_type": u.unit_type, "text": u.text, "state": ref.state,
-                    "source_name": (reg.display_name or reg.locator) if reg is not None else None, "title": ref.title})
-    return {"units": out, "truncated": len(rows) > n, "limit": n}
+    for u in rows:
+        it = items.get(u.item_id)
+        if it is None:
+            state, reg, title = "source_missing", None, ""
+        else:
+            same = it.content_sha256 == u.item_sha256 and it.content[u.span_start:u.span_end] == u.text
+            state, reg, title = ("ok" if same else "source_changed"), regs.get(it.registration_id), it.title
+        out.append({"id": str(u.id), "unit_type": u.unit_type, "text": u.text[:LIST_TEXT_CHARS], "text_truncated": len(u.text) > LIST_TEXT_CHARS,
+                    "state": state, "source_name": (reg.display_name or reg.locator) if reg is not None else None, "title": title})
+    return {"units": out, "truncated": more, "limit": n}
 
 
 async def open_source(session, unit_id: UUID) -> dict:
