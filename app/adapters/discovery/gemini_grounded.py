@@ -5,7 +5,9 @@ the model writes in its text. The model's JSON refers to chunks by index; an ite
 the batch then fails the five-item contract, which the route turns into an Arabic blocker. Whether the cited pages support the
 claim is NOT verified here. Grounding is a paid-tier Gemini feature (see the pricing page); activating this adapter, giving it
 a client or key, or wiring ``get_provider`` is a user decision. The prompt is injected by the caller (the project pins prompts in
-the Control Plane), so no prompt text lives in this module. All calls go through gemini_policy (the single generate path).
+the Control Plane), so no prompt text lives in this module. Grounding URIs are what the search tool returned (documented to be redirect links on a Google domain, with the site name as title):
+their lifetime and whether they resolve to a stable page is NOT verified, so the UI must not promise a permanent link.
+All calls go through gemini_policy (the single generate path).
 """
 from __future__ import annotations
 

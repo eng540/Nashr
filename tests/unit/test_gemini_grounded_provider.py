@@ -91,3 +91,41 @@ def test_prompt_is_required():
 def test_route_default_provider_is_still_none():
     from app.api.topic_discovery import get_provider
     assert get_provider() is None
+
+
+def test_response_over_the_text_cap_is_rejected_even_if_valid_json():
+    from app.adapters.discovery.gemini_grounded import MAX_RESPONSE_CHARS
+    pad = "x" * (MAX_RESPONSE_CHARS + 10)
+    items = [{"question": "q؟", "rationale": "r", "source_indexes": [0], "pad": pad}]
+    r = resp(items, [chunk("https://a.example/1")])
+    assert len(r.text) > MAX_RESPONSE_CHARS and parse_response(r) == []
+    ok = resp([{"question": "q؟", "rationale": "r", "source_indexes": [0]}], [chunk("https://a.example/1")])
+    assert len(parse_response(ok)) == 1
+
+
+def test_chunks_beyond_the_cap_are_not_citable():
+    from app.adapters.discovery.gemini_grounded import MAX_CHUNKS
+    chunks = [chunk(f"https://a.example/{i}") for i in range(MAX_CHUNKS + 5)]
+    assert parse_response(resp([{"question": "q؟", "rationale": "r", "source_indexes": [MAX_CHUNKS]}], chunks)) == []
+    assert len(parse_response(resp([{"question": "q؟", "rationale": "r", "source_indexes": [MAX_CHUNKS - 1]}], chunks))) == 1
+
+
+def test_only_the_first_max_sources_indexes_are_read():
+    from app.application.topic_discovery import MAX_SOURCES
+    chunks = [chunk(f"https://a.example/{i}") for i in range(MAX_SOURCES + 3)]
+    got = parse_response(resp([{"question": "q؟", "rationale": "r", "source_indexes": list(range(MAX_SOURCES + 2))}], chunks))
+    assert len(got[0].sources) == MAX_SOURCES
+    # a bad index beyond the cap is not read, so it cannot veto the item
+    got = parse_response(resp([{"question": "q؟", "rationale": "r", "source_indexes": list(range(MAX_SOURCES)) + [999]}], chunks))
+    assert len(got) == 1
+
+
+@pytest.mark.parametrize("uri", ["javascript://host/x", "ftp://host/x", "file://host/x", "data://host/x"])
+def test_non_http_scheme_with_a_host_is_rejected(uri):
+    assert parse_response(resp([{"question": "q؟", "rationale": "r", "source_indexes": [0]}], [chunk(uri)])) == []
+
+
+def test_duplicate_chunk_citations_collapse():
+    c = chunk("https://a.example/1")
+    got = parse_response(resp([{"question": "q؟", "rationale": "r", "source_indexes": [0, 1, 0]}], [c, chunk("https://a.example/1")]))
+    assert len(got[0].sources) == 1
