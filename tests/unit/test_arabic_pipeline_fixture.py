@@ -1,6 +1,7 @@
-"""Representative Arabic end-to-end fixture, free and local: four connector types ->
-sync cycle (idempotent, update, missing) -> knowledge units -> duplicates/contradictions
--> discovery findings with evidence ids that trace back to source items."""
+"""Synthetic pure-logic pipeline fixture (free, local). NOT end-to-end, NOT a browser or real-DB journey.
+Connectors -> in-memory sync (MemoryStore) -> discovery over Unit objects that THIS TEST builds itself
+(a test-local sentence stand-in): no production builder from stored items to knowledge units exists yet,
+so that gap is open. Texts are hand-written synthetic challenge cases, not real corpus findings."""
 import io
 import re
 import uuid
