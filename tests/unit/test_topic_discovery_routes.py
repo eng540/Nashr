@@ -34,3 +34,15 @@ async def test_topic_route_gated(monkeypatch):
     monkeypatch.delenv("NASHR_SOURCE_INGEST_ALLOW_OPEN")
     async with client(app) as c:
         assert (await c.post("/api/discovery/topic-start", json={"topic": "x"}, headers=H)).status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_malformed_and_oversized_provider_output_http_200_blocker_no_leak(monkeypatch):
+    from app.application.topic_discovery import Opportunity, SourceRef
+    app, ix, eng = build(monkeypatch)
+    big = [Opportunity("q%d" % i, "x" * 5_000_000, (SourceRef("m", "https://a.test"),)) for i in range(5)]
+    async with client(app) as c:
+        for prov in (Fake("text"), Fake([Opportunity("q%d" % i, "r", ("https://a.test",)) for i in range(5)]), Fake(big)):
+            app.dependency_overrides[get_provider] = lambda p=prov: p
+            r = await c.post("/api/discovery/topic-start", json={"topic": "t"}, headers=H)
+            assert r.status_code == 200 and r.json()["status"] == "blocked" and len(r.content) < 1000

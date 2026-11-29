@@ -56,3 +56,44 @@ def test_contract_violations_blocked():
     b = _ops(); b[2] = Opportunity("  ", "r", b[2].sources)
     assert validate(b) == "bad_item"
     assert run(discover_topic(Fake(_ops(3)), "t"))["blocker"]["code"] == "provider_invalid_wrong_count"
+
+
+@pytest.mark.parametrize("bad", [
+    "text", [{"question": "q"}] * 5, None, 5,
+    [Opportunity("q%d" % i, "r", ("https://a.test",)) for i in range(5)],        # sources are plain strings
+    [Opportunity("q%d" % i, "r", 7) for i in range(5)],                          # sources not a sequence
+    [Opportunity(i, "r", (SourceRef("m", "https://a.test"),)) for i in range(5)],  # question not str
+    [Opportunity("q%d" % i, "r", (SourceRef("m", 5),)) for i in range(5)],
+])
+def test_wrong_shapes_are_blockers_not_exceptions(bad):
+    r = run(discover_topic(Fake(bad), "t"))
+    assert r["status"] == "blocked" and r["blocker"]["code"].startswith("provider_invalid_") and "Error" not in str(r)
+
+
+def test_output_bounds():
+    ok = (SourceRef("m", "https://a.test"),)
+    def one(**kw):
+        b = _ops(); b[0] = Opportunity("q0؟", kw.get("r", "r"), kw.get("s", ok)); return b
+    assert validate(one()) is None
+    assert validate(one(r="x" * 1000)) is None and validate(one(r="x" * 1001)) == "bad_item"
+    assert validate(one(s=ok * 5)) is None and validate(one(s=ok * 6)) == "missing_or_bad_source"
+    assert validate(one(s=(SourceRef("t" * 301, "https://a.test"),))) == "missing_or_bad_source"
+    assert validate(one(s=(SourceRef("m", "https://a.test/" + "x" * 2000),))) == "missing_or_bad_source"
+    big = [Opportunity("q%d" % i, "x" * 5_000_000, ok) for i in range(5)]
+    assert run(discover_topic(Fake(big), "t"))["blocker"]["code"] == "provider_invalid_bad_item"
+
+
+def test_dedupe_normalises_case_space_width():
+    b = _ops(); b[1] = Opportunity("  ABC   def ", "r", b[1].sources); b[0] = Opportunity("abc def", "r", b[0].sources)
+    assert validate(b) == "duplicate_question"
+    b[1] = Opportunity("ＡＢＣ DEF", "r", b[1].sources)
+    assert validate(b) == "duplicate_question"
+
+
+def test_cancel_and_systemexit_propagate():
+    async def go():
+        t = asyncio.create_task(discover_topic(Fake(_ops(), delay=5), "t"))
+        await asyncio.sleep(0.05); t.cancel()
+        with pytest.raises(asyncio.CancelledError): await t
+    run(go())
+    with pytest.raises(SystemExit): run(discover_topic(Fake(exc=SystemExit()), "t"))
