@@ -44,6 +44,24 @@ export type SourceOpen = {
   context: { before: string; span: string; after: string; truncated_before: boolean; truncated_after: boolean } | null;
 };
 
+export type ItemRow = { id: string; title: string; external_id: string; missing_upstream: boolean; length: number };
+export type ItemsResponse = { items: ItemRow[]; truncated: boolean; limit: number };
+export type ItemWindow = {
+  item_id: string; title: string; missing_upstream: boolean; content_sha256: string; offset: number; text: string; total: number;
+  has_more: boolean; has_previous: boolean; max_unit_chars: number;
+};
+
+/** Unit routes answer with an Arabic message of their own; show it only when it is Arabic text, else a generic line. */
+export function unitErrorText(status: number, payload: unknown): string {
+  const detail = (payload as { detail?: unknown } | null)?.detail;
+  const msg = detail && typeof detail === "object" ? (detail as { message?: unknown }).message : null;
+  if (typeof msg === "string" && /[\u0600-\u06FF]/.test(msg)) return msg;
+  if (status === 401) return "انتهت الجلسة. سجّل الدخول مرة أخرى ثم أعد المحاولة.";
+  if (status === 403) return "رُفض الطلب لأنه لم يبدأ من صفحة Nashr نفسها. أعد تحميل الصفحة.";
+  if (status === 503) return "استيراد المصادر معطّل حتى تُضبط المصادقة على الخادم.";
+  return "تعذر تنفيذ العملية.";
+}
+
 export const URL_KINDS = ["rss", "web"] as const;
 export const FILE_KINDS = ["text", "docx", "epub", "transcript"] as const;
 const BASE = "/api/source-registrations";
@@ -101,7 +119,18 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return payload as T;
 }
 
+async function callUnits<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, init);
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(unitErrorText(response.status, payload));
+  return payload as T;
+}
+
 export const sourceRegistryApi = {
+  items: (registrationId: string) => callUnits<ItemsResponse>(`/api/source-items?registration_id=${encodeURIComponent(registrationId)}&limit=50`),
+  itemWindow: (itemId: string, offset: number) => callUnits<ItemWindow>(`/api/source-items/${itemId}/content?offset=${offset}&limit=4000`),
+  createUnit: (body: { item_id: string; unit_type: string; span_start: number; span_end: number; expected_sha256: string }) =>
+    callUnits<UnitRow>("/api/source-units", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   units: () => call<UnitsResponse>("/api/source-units?limit=50"),
   openSource: (unitId: string) => call<SourceOpen>(`/api/source-units/${unitId}/source`),
   list: () => call<SourceRegistration[]>(BASE),

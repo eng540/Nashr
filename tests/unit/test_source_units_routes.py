@@ -194,3 +194,45 @@ async def test_list_and_open_source_gated(monkeypatch):
     monkeypatch.delenv("NASHR_SOURCE_INGEST_ALLOW_OPEN")
     async with client(app) as c:
         assert (await c.get("/api/source-units")).status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_item_list_content_window_and_expected_sha_guard(monkeypatch):
+    app, ix, eng = build(monkeypatch)
+    text = "😀" + "س" * 9000 + "ختام"          # an astral char first: offsets are code points, not UTF-16 units
+    with Session(eng) as s:
+        it = s.get(SourceItemModel, ix["i_a"]); it.content = text; it.content_sha256 = hashlib.sha256(text.encode()).hexdigest(); s.commit()
+        sha = it.content_sha256
+    async with client(app) as c:
+        r = await c.get("/api/source-items", params={"registration_id": str(ix["r_a"])}); d = r.json()
+        assert r.status_code == 200 and d["truncated"] is False and {i["external_id"] for i in d["items"]} == {"a", "a2"}
+        assert next(i for i in d["items"] if i["external_id"] == "a")["length"] == len(text)
+        assert (await c.get("/api/source-items", params={"registration_id": str(uuid4())})).json()["items"] == []
+        assert (await c.get("/api/source-items", params={"registration_id": str(ix["r_a"]), "limit": 1})).json()["truncated"] is True
+        assert (await c.get("/api/source-items")).status_code == 422
+        w = (await c.get(f"/api/source-items/{ix['i_a']}/content", params={"offset": 0, "limit": 4000})).json()
+        assert w["text"] == text[:4000] and w["text"][0] == "😀" and w["total"] == len(text) and w["has_more"] and not w["has_previous"] and w["content_sha256"] == sha
+        w2 = (await c.get(f"/api/source-items/{ix['i_a']}/content", params={"offset": 8000, "limit": 8000})).json()
+        assert w2["text"] == text[8000:] and w2["has_more"] is False and w2["has_previous"] is True
+        assert (await c.get(f"/api/source-items/{ix['i_a']}/content", params={"offset": 10**9})).json()["text"] == ""
+        for bad in ({"limit": 8001}, {"limit": 0}, {"offset": -1}):
+            assert (await c.get(f"/api/source-items/{ix['i_a']}/content", params=bad)).status_code == 422
+        assert (await c.get(f"/api/source-items/{uuid4()}/content")).status_code == 404
+        # span chosen on the window maps to the same text server-side (code points)
+        ok = await c.post("/api/source-units", json={"item_id": str(ix["i_a"]), "unit_type": "fact", "span_start": 0, "span_end": 3, "expected_sha256": sha}, headers=H)
+        assert ok.status_code == 201 and ok.json()["text"] == "😀سس"
+        bad = await c.post("/api/source-units", json={"item_id": str(ix["i_a"]), "unit_type": "fact", "span_start": 5, "span_end": 9, "expected_sha256": "0" * 64}, headers=H)
+        assert bad.status_code == 409 and bad.json()["detail"]["code"] == "SOURCE_CHANGED_SINCE_VIEW" and "تغيّر" in bad.json()["detail"]["message"]
+        assert (await c.post("/api/source-units", json={"item_id": str(ix["i_a"]), "unit_type": "fact", "span_start": 5, "span_end": 9, "expected_sha256": "short"}, headers=H)).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_item_routes_gated(monkeypatch):
+    app, ix, eng = build(monkeypatch, auth=True)
+    async with client(app) as c:
+        assert (await c.get("/api/source-items", params={"registration_id": str(ix["r_a"])})).status_code == 401
+        assert (await c.get(f"/api/source-items/{ix['i_a']}/content")).status_code == 401
+    app, ix, eng = build(monkeypatch)
+    monkeypatch.delenv("NASHR_SOURCE_INGEST_ALLOW_OPEN")
+    async with client(app) as c:
+        assert (await c.get(f"/api/source-items/{ix['i_a']}/content")).status_code == 503

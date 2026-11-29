@@ -17,8 +17,9 @@ MESSAGES = {
     "UNIT_NOT_FOUND": "الوحدة غير موجودة.", "COMPOSE_NEEDS_THREE_UNITS": "التركيب يحتاج ثلاث وحدات مختلفة على الأقل.",
     "COMPOSE_NEEDS_TWO_SOURCES": "التركيب يحتاج وحدات من مصدرين مختلفين.", "COMPOSE_STALE_REFERENCE": "مرجع إحدى الوحدات تغيّر أو اختفى.",
     "COMPOSE_TOO_MANY_UNITS": "عدد الوحدات أكبر من الحد المسموح.",
+    "SOURCE_CHANGED_SINCE_VIEW": "تغيّر نص المصدر منذ عرضه. أعد فتح المصدر ثم حدّد المقطع من جديد.",
 }
-STATUS = {"ITEM_NOT_FOUND": 404, "UNIT_NOT_FOUND": 404, "UNIT_EXISTS": 409, "RELATION_EXISTS": 409, "COMPOSE_STALE_REFERENCE": 409}
+STATUS = {"SOURCE_CHANGED_SINCE_VIEW": 409, "ITEM_NOT_FOUND": 404, "UNIT_NOT_FOUND": 404, "UNIT_EXISTS": 409, "RELATION_EXISTS": 409, "COMPOSE_STALE_REFERENCE": 409}
 
 
 def _err(exc: svc.UnitError) -> HTTPException:
@@ -30,6 +31,7 @@ class UnitIn(BaseModel):
     unit_type: str = Field(min_length=1, max_length=41)
     span_start: int
     span_end: int
+    expected_sha256: str | None = Field(default=None, min_length=64, max_length=64)
 
 
 class RelationIn(BaseModel):
@@ -41,7 +43,7 @@ class RelationIn(BaseModel):
 @router.post("", status_code=201)
 async def create_unit(body: UnitIn, session: AsyncSession = Depends(get_session)):
     try:
-        u = await svc.add_unit(session, body.item_id, body.unit_type, body.span_start, body.span_end)
+        u = await svc.add_unit(session, body.item_id, body.unit_type, body.span_start, body.span_end, expected_sha256=body.expected_sha256)
         return await svc.unit_view(session, u.id)
     except svc.UnitError as exc:
         raise _err(exc)

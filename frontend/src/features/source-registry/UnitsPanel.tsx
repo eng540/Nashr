@@ -61,7 +61,7 @@ export function UnitsPanel() {
   return (
     <section className="workspace-surface space-y-3 p-4" aria-labelledby="units-title">
       <h2 id="units-title" className="text-base font-semibold">وحدات معرفية محفوظة</h2>
-      <p className="text-sm text-slate-600">مقاطع محفوظة من المصادر، لكل منها مرجع يفتح موضعها في مصدرها. العرض فقط: لا يمكن إنشاء الوحدات من هذه الصفحة بعد.</p>
+      <p className="text-sm text-slate-600">مقاطع محفوظة من المصادر، لكل منها مرجع يفتح موضعها في مصدرها. لإنشاء وحدة جديدة استخدم القسم السابق.</p>
       {q.isError ? <p role="alert" className="text-sm text-rose-700">{(q.error as Error).message}</p> : null}
       {q.data && q.data.units.length === 0 ? <p className="text-sm text-slate-600">لا توجد وحدات محفوظة بعد.</p> : null}
       {q.data && q.data.truncated ? <p role="status" className="text-xs text-slate-500">يعرض أحدث {q.data.limit} وحدة فقط.</p> : null}

@@ -31,7 +31,8 @@ class Reference:
     state: str   # "ok" | "source_changed" | "source_missing"
 
 
-async def add_unit(session, item_id: UUID, unit_type: str, start: int, end: int, registry: UnitTypeRegistry | None = None) -> SourceUnitModel:
+async def add_unit(session, item_id: UUID, unit_type: str, start: int, end: int, registry: UnitTypeRegistry | None = None,
+                   expected_sha256: str | None = None) -> SourceUnitModel:
     reg = registry or UnitTypeRegistry()
     if not reg.is_valid(unit_type):
         raise UnitError("UNIT_TYPE_UNKNOWN")
@@ -40,6 +41,8 @@ async def add_unit(session, item_id: UUID, unit_type: str, start: int, end: int,
         raise UnitError("ITEM_NOT_FOUND")
     if item.missing_upstream:
         raise UnitError("ITEM_MISSING_UPSTREAM")
+    if expected_sha256 is not None and expected_sha256 != item.content_sha256:
+        raise UnitError("SOURCE_CHANGED_SINCE_VIEW")   # offsets were chosen on text that is no longer the stored text
     if not (0 <= start < end <= len(item.content)) or end - start > MAX_UNIT_CHARS:
         raise UnitError("SPAN_INVALID")
     text = item.content[start:end]
@@ -162,3 +165,31 @@ async def open_source(session, unit_id: UUID) -> dict:
         out["context"] = {"before": c[a:u.span_start], "span": c[u.span_start:u.span_end], "after": c[u.span_end:b],
                           "truncated_before": a > 0, "truncated_after": b < len(c)}
     return out
+
+
+MAX_ITEMS_LIST = 100
+MAX_CONTENT_WINDOW = 8000
+
+
+async def list_items(session, registration_id: UUID, limit: int = 50) -> dict:
+    from sqlalchemy import func, select
+    n = max(1, min(int(limit), MAX_ITEMS_LIST))
+    q = (select(SourceItemModel.id, SourceItemModel.title, SourceItemModel.external_id, SourceItemModel.missing_upstream,
+                func.length(SourceItemModel.content))
+         .where(SourceItemModel.registration_id == registration_id).order_by(SourceItemModel.title, SourceItemModel.id).limit(n + 1))
+    rows = (await session.execute(q)).all()
+    return {"items": [{"id": str(r[0]), "title": r[1], "external_id": r[2], "missing_upstream": bool(r[3]), "length": int(r[4])} for r in rows[:n]],
+            "truncated": len(rows) > n, "limit": n}
+
+
+async def read_item_window(session, item_id: UUID, offset: int, limit: int) -> dict:
+    """A bounded window of an item's text, offsets in characters (Python code points, the same unit unit spans use)."""
+    item = await session.get(SourceItemModel, item_id)
+    if item is None:
+        raise UnitError("ITEM_NOT_FOUND")
+    total = len(item.content)
+    off = max(0, min(int(offset), total))
+    n = max(1, min(int(limit), MAX_CONTENT_WINDOW))
+    return {"item_id": str(item.id), "title": item.title, "missing_upstream": bool(item.missing_upstream),
+            "content_sha256": item.content_sha256, "offset": off, "text": item.content[off:off + n], "total": total,
+            "has_more": off + n < total, "has_previous": off > 0, "max_unit_chars": MAX_UNIT_CHARS}

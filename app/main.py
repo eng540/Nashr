@@ -25,6 +25,7 @@ from app.api.policies import router as policies_router
 from app.api.products import router as products_router
 from app.api.artifacts import router as generic_artifacts_router
 from app.api.library_import import router as library_import_router
+from app.api.source_items import router as source_items_router
 from app.api.source_units import router as source_units_router
 from app.application.source_scheduler import runner_lifespan
 from app.infrastructure.database.session import SessionFactory
@@ -261,6 +262,7 @@ def create_app() -> FastAPI:
     application.include_router(library_import_router)
     application.include_router(source_registrations_router)
     application.include_router(source_units_router)
+    application.include_router(source_items_router)
     application.include_router(topic_discovery_router)
     application.include_router(source_registry_page_router)
     application.include_router(publishing_queue_router)
