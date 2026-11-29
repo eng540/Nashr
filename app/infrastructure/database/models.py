@@ -1265,3 +1265,39 @@ class SourceItemModel(Base):
     mime_type: Mapped[str] = mapped_column(String(120), nullable=False)
     missing_upstream: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(__import__("datetime").timezone.utc))
+
+
+
+class SourceUnitModel(Base):
+    """A typed unit of knowledge cut from one imported source item. The reference is (item_id, span, item_sha256):
+    the text must equal item.content[span_start:span_end] while the item still has that hash."""
+    __tablename__ = "source_units"
+    __table_args__ = (
+        CheckConstraint("span_start >= 0 AND span_end > span_start", name="ck_source_units_span"),
+        UniqueConstraint("item_id", "unit_type", "span_start", "span_end", name="uq_source_units_item_type_span"),
+        Index("ix_source_units_item_id", "item_id"),
+    )
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    item_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("source_items.id", ondelete="CASCADE"), nullable=False)
+    unit_type: Mapped[str] = mapped_column(String(41), nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    span_start: Mapped[int] = mapped_column(Integer, nullable=False)
+    span_end: Mapped[int] = mapped_column(Integer, nullable=False)
+    item_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class SourceUnitRelationModel(Base):
+    __tablename__ = "source_unit_relations"
+    __table_args__ = (
+        CheckConstraint("from_unit_id <> to_unit_id", name="ck_source_unit_relations_not_self"),
+        CheckConstraint("kind IN ('supports','contradicts','extends','duplicates','answers','derived_from')", name="ck_source_unit_relations_kind"),
+        UniqueConstraint("from_unit_id", "to_unit_id", "kind", name="uq_source_unit_relation"),
+        Index("ix_source_unit_relations_to", "to_unit_id"),
+    )
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    from_unit_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("source_units.id", ondelete="CASCADE"), nullable=False)
+    to_unit_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("source_units.id", ondelete="CASCADE"), nullable=False)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    cross_source: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
