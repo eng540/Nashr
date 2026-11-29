@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PageHeader } from "../../shared/components/ui";
 import { UnitsPanel } from "./UnitsPanel";
 import { CreateUnitPanel } from "./CreateUnitPanel";
+import { TopicStartPanel } from "./TopicStartPanel";
 import { FILE_KINDS, URL_KINDS, reasonText, sourceRegistryApi, type SourceRegistration, type UnitCandidate, type CandidatesResponse } from "./sourceRegistryApi";
 
 const KIND_LABELS: Record<string, string> = {
@@ -209,6 +210,7 @@ export function SourceRegistryPage() {
       <ul className="space-y-3">{list.data?.map((row) => <Row key={row.id} row={row} />)}</ul>
       {list.data && list.data.length > 0 ? <CreateUnitPanel registrations={list.data} /> : null}
       <UnitsPanel />
+      <TopicStartPanel />
       {list.data && list.data.length > 0 ? (
         <CandidatesPanel names={Object.fromEntries(list.data.map((r) => [r.id, r.display_name]))} />
       ) : null}

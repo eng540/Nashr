@@ -57,6 +57,16 @@ if SLOW:  # harness only: a deterministic, slow, offline fetch so two real HTTP 
         return _RSS, "application/rss+xml"
     source_fetch.fetch_document = _slow
 app = create_app()
+if os.environ.get("HARNESS_FAKE_TOPIC_PROVIDER"):  # harness only: a FIXTURE provider (no network, no key); topic "تعطل" simulates an outage
+    from app.api.topic_discovery import get_provider
+    from app.application.topic_discovery import Opportunity, SourceRef
+
+    class _FixtureProvider:
+        async def opportunities(self, topic):
+            if topic.strip() == "تعطل":
+                raise RuntimeError("provider down: internal detail that must never reach the UI")
+            return [Opportunity(f"سؤال تجريبي {i} عن {topic}؟", "سبب تجريبي للاختبار فقط.", (SourceRef(f"مصدر تجريبي {i}", f"https://example.org/fixture/{i}"),)) for i in range(1, 6)]
+    app.dependency_overrides[get_provider] = lambda: _FixtureProvider()
 app.dependency_overrides[get_session] = override
 
 
