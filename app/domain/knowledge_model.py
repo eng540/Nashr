@@ -70,3 +70,29 @@ def find_duplicates(units: dict[str, str], threshold: float = 0.9) -> list[tuple
             if s >= threshold:
                 out.append((x, y, round(s, 3)))
     return out
+
+
+_NEGATIONS = ("لا ", "ليس", "غير ", "لم ", "لن ", "not ", "no ", "never ", "n't ")
+
+
+def _negated(text: str) -> bool:
+    t = " " + (text or "").lower() + " "
+    return any(" " + n.strip() + " " in t or n in t for n in _NEGATIONS)
+
+
+def classify_pair(a: str, b: str, topic_threshold: float = 0.5) -> str | None:
+    """Heuristic pair relation: duplicates | contradicts | extends | None.
+
+    Contradiction = same topic (high overlap) with opposite negation polarity.
+    Extension = one text's words are a strict subset of the other's, so one adds.
+    A heuristic candidate generator: results go to human review, never auto-publish.
+    """
+    s = similarity(a, b)
+    if s >= 0.9:
+        return "duplicates"
+    if s >= topic_threshold and _negated(a) != _negated(b):
+        return "contradicts"
+    wa, wb = set(normalize(a).split()), set(normalize(b).split())
+    if wa and wb and (wa < wb or wb < wa) and s >= topic_threshold:
+        return "extends"
+    return None
