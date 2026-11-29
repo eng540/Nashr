@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { PageHeader } from "../../shared/components/ui";
-import { FILE_KINDS, URL_KINDS, reasonText, sourceRegistryApi, type SourceRegistration } from "./sourceRegistryApi";
+import { FILE_KINDS, URL_KINDS, reasonText, sourceRegistryApi, type SourceRegistration, type UnitCandidate } from "./sourceRegistryApi";
 
 const KIND_LABELS: Record<string, string> = {
   rss: "تغذية RSS/Atom", web: "صفحة ويب", text: "ملف نصي", docx: "ملف Word", epub: "كتاب EPUB",
@@ -13,6 +13,59 @@ export function statusLabel(row: Pick<SourceRegistration, "last_sync_status">): 
   if (row.last_sync_status === "SUCCESS") return "نجحت آخر مزامنة";
   if (row.last_sync_status === "FAILED") return "فشلت آخر مزامنة";
   return "لم تُشغَّل بعد";
+}
+
+/** Every label says "possible": these are unverified heuristic candidates for human review. */
+export const CANDIDATE_LABELS: Record<string, string> = {
+  duplicates: "تطابق شبه كامل محتمل",
+  contradicts: "تعارض محتمل",
+  extends: "امتداد محتمل",
+  possibly_related: "ارتباط محتمل",
+  polarity_conflict: "صياغة شبه متطابقة مع اختلاف في النفي",
+};
+export function candidateLabel(kind: string): string {
+  return CANDIDATE_LABELS[kind] ?? "علاقة محتملة";
+}
+
+function CandidatesPanel({ names }: { names: Record<string, string> }) {
+  const [enabled, setEnabled] = useState(false);
+  const q = useQuery({ queryKey: ["source-candidates"], queryFn: sourceRegistryApi.candidates, enabled, staleTime: 0 });
+  return (
+    <section className="workspace-surface space-y-3 p-4" aria-labelledby="source-candidates-title">
+      <h2 id="source-candidates-title" className="text-base font-semibold">مرشحات للمراجعة البشرية</h2>
+      <p className="text-sm text-slate-600">
+        علاقات محتملة بين جمل من مصادر مختلفة، يولّدها تقدير آلي بسيط لم يُتحقق من دقته. كلها غير مؤكدة، ولا يُدمج أو يُنشر شيء تلقائيًا، وقد تظهر إنذارات كاذبة وتفوت علاقات حقيقية.
+      </p>
+      <button type="button" onClick={() => (enabled ? q.refetch() : setEnabled(true))} disabled={q.isFetching}
+        className="rounded-lg border px-4 py-2 text-sm font-semibold disabled:opacity-50">
+        {q.isFetching ? "جارٍ الفحص..." : enabled ? "إعادة الفحص" : "عرض المرشحات"}
+      </button>
+      {q.isError ? <p role="alert" className="text-sm text-rose-700">{(q.error as Error).message}</p> : null}
+      {q.data ? (
+        <div className="space-y-3">
+          <p role="status" className="text-sm text-slate-500">
+            {q.data.candidates.length === 0 ? "لا توجد مرشحات بين المصادر الحالية." : `${q.data.candidates.length} مرشحًا من ${q.data.unit_count} جملة.`}
+            {q.data.truncated ? " تم الاقتصار على الحد الأقصى للجمل، وقد لا يكون الفحص شاملًا." : ""}
+          </p>
+          <ul className="space-y-3">
+            {q.data.candidates.slice(0, 50).map((c: UnitCandidate, i) => (
+              <li key={`${c.evidence[0].unit_id}|${c.evidence[1].unit_id}`} className="rounded-lg border bg-white p-3 text-sm" data-testid="candidate">
+                <p className="font-semibold">{candidateLabel(c.kind)} <span className="font-normal text-slate-500">· تشابه {Math.round(c.similarity * 100)}%</span></p>
+                <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                  {c.evidence.map((e) => (
+                    <blockquote key={e.unit_id} className="rounded border-r-4 border-slate-300 bg-slate-50 p-2">
+                      <p>{e.text}</p>
+                      <footer className="mt-1 text-xs text-slate-500">المصدر: {names[e.registration_id] ?? "مصدر محذوف"}</footer>
+                    </blockquote>
+                  ))}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </section>
+  );
 }
 
 function formatDate(value: string | null): string {
@@ -123,6 +176,9 @@ export function SourceRegistryPage() {
       ) : null}
       {list.data && list.data.length === 0 ? <p className="text-sm text-slate-600">لا توجد مصادر متصلة بعد.</p> : null}
       <ul className="space-y-3">{list.data?.map((row) => <Row key={row.id} row={row} />)}</ul>
+      {list.data && list.data.length > 0 ? (
+        <CandidatesPanel names={Object.fromEntries(list.data.map((r) => [r.id, r.display_name]))} />
+      ) : null}
     </section>
   );
 }

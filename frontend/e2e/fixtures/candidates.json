@@ -1,0 +1,100 @@
+{
+ "heuristic_version": "unit-candidates-v1",
+ "related_threshold": 0.3,
+ "unit_count": 5,
+ "truncated": false,
+ "candidates": [
+  {
+   "kind": "duplicates",
+   "similarity": 1.0,
+   "review_only": true,
+   "evidence": [
+    {
+     "unit_id": "item-a:0",
+     "item_id": "item-a",
+     "registration_id": "r1",
+     "content_sha256": "sha-a",
+     "unit_index": 0,
+     "text": "الخرسانة المسلحة تحتاج معالجة بالماء لمدة سبعة ايام بعد الصب."
+    },
+    {
+     "unit_id": "item-c:1",
+     "item_id": "item-c",
+     "registration_id": "r2",
+     "content_sha256": "sha-c",
+     "unit_index": 1,
+     "text": "الخرسانة المسلحة تحتاج معالجة بالماء لمدة سبعة ايام بعد الصب."
+    }
+   ]
+  },
+  {
+   "kind": "polarity_conflict",
+   "similarity": 0.909,
+   "review_only": true,
+   "evidence": [
+    {
+     "unit_id": "item-a:0",
+     "item_id": "item-a",
+     "registration_id": "r1",
+     "content_sha256": "sha-a",
+     "unit_index": 0,
+     "text": "الخرسانة المسلحة تحتاج معالجة بالماء لمدة سبعة ايام بعد الصب."
+    },
+    {
+     "unit_id": "item-b:0",
+     "item_id": "item-b",
+     "registration_id": "r2",
+     "content_sha256": "sha-b",
+     "unit_index": 0,
+     "text": "الخرسانة المسلحة لا تحتاج معالجة بالماء لمدة سبعة ايام بعد الصب."
+    }
+   ]
+  },
+  {
+   "kind": "polarity_conflict",
+   "similarity": 0.909,
+   "review_only": true,
+   "evidence": [
+    {
+     "unit_id": "item-b:0",
+     "item_id": "item-b",
+     "registration_id": "r2",
+     "content_sha256": "sha-b",
+     "unit_index": 0,
+     "text": "الخرسانة المسلحة لا تحتاج معالجة بالماء لمدة سبعة ايام بعد الصب."
+    },
+    {
+     "unit_id": "item-c:1",
+     "item_id": "item-c",
+     "registration_id": "r2",
+     "content_sha256": "sha-c",
+     "unit_index": 1,
+     "text": "الخرسانة المسلحة تحتاج معالجة بالماء لمدة سبعة ايام بعد الصب."
+    }
+   ]
+  },
+  {
+   "kind": "possibly_related",
+   "similarity": 0.333,
+   "review_only": true,
+   "evidence": [
+    {
+     "unit_id": "item-b:1",
+     "item_id": "item-b",
+     "registration_id": "r2",
+     "content_sha256": "sha-b",
+     "unit_index": 1,
+     "text": "محكمة التمييز الاردنية تصدق على حكم الاعدام بحق منفذي هجوم كنيسة حمود."
+    },
+    {
+     "unit_id": "item-c:0",
+     "item_id": "item-c",
+     "registration_id": "r2",
+     "content_sha256": "sha-c",
+     "unit_index": 0,
+     "text": "الاردن حكم نهائي بالاعدام لمنفذي هجوم كنيسة حمود صادقت محكمة التمييز عليه."
+    }
+   ]
+  }
+ ]
+}

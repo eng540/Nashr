@@ -191,3 +191,17 @@ def test_cross_item_only_default_and_opt_in():
     units, prov = build_units([StoredItem("one", "r", f"{DUP}. {DUP} ايضا.", "h")])
     assert find_candidates(units, prov)["candidates"] == []                        # same item: skipped
     assert find_candidates(units, prov, cross_item_only=False)["candidates"] != []
+
+
+def test_ui_labels_cover_every_candidate_kind_the_backend_can_emit():
+    import pathlib
+    import re
+    src = (pathlib.Path(__file__).parents[2] / "frontend/src/features/source-registry/SourceRegistryPage.tsx").read_text()
+    block = src[src.index("CANDIDATE_LABELS"):src.index("export function candidateLabel")]
+    ui = set(re.findall(r"^\s+(\w+):", block, re.M))
+    emitted = {"duplicates", "contradicts", "extends", "possibly_related", "polarity_conflict"}
+    assert emitted <= ui
+    import app.domain.unit_candidates as uc
+    body = pathlib.Path(uc.__file__).read_text()
+    for kind in re.findall(r'"(duplicates|contradicts|extends|possibly_related|polarity_conflict)"', body):
+        assert kind in ui

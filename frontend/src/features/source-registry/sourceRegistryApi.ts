@@ -13,6 +13,17 @@ export type SourceRegistration = {
   missing_upstream_count: number;
 };
 
+export type CandidateEvidence = {
+  unit_id: string; item_id: string; registration_id: string; content_sha256: string; unit_index: number; text: string;
+};
+export type UnitCandidate = {
+  kind: "duplicates" | "contradicts" | "extends" | "possibly_related" | "polarity_conflict" | string;
+  similarity: number; review_only: boolean; evidence: [CandidateEvidence, CandidateEvidence];
+};
+export type CandidatesResponse = {
+  heuristic_version: string; related_threshold: number; unit_count: number; truncated: boolean; candidates: UnitCandidate[];
+};
+
 export const URL_KINDS = ["rss", "web"] as const;
 export const FILE_KINDS = ["text", "docx", "epub"] as const;
 const BASE = "/api/source-registrations";
@@ -72,6 +83,7 @@ export const sourceRegistryApi = {
   list: () => call<SourceRegistration[]>(BASE),
   register: (body: { connector_kind: string; locator: string; display_name: string }) =>
     call<SourceRegistration>(BASE, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  candidates: () => call<CandidatesResponse>(`${BASE}/candidates`),
   sync: (id: string) => call<SourceRegistration & { counts: Record<string, number> }>(`${BASE}/${id}/sync`, { method: "POST" }),
   upload: (id: string, file: File, charset?: string) => {
     const form = new FormData();

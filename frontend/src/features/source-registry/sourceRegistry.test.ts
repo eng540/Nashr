@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CODE_MESSAGES, errorText, reasonText } from "./sourceRegistryApi";
-import { statusLabel } from "./SourceRegistryPage";
+import { CANDIDATE_LABELS, candidateLabel, statusLabel } from "./SourceRegistryPage";
 
 describe("source registry helpers", () => {
   it("always returns Arabic and never shows backend English or other-page wording", () => {
@@ -18,5 +18,12 @@ describe("source registry helpers", () => {
     expect(statusLabel({ last_sync_status: "NEVER_RUN" })).toBe("لم تُشغَّل بعد");
     expect(statusLabel({ last_sync_status: "FAILED" })).toBe("فشلت آخر مزامنة");
     expect(statusLabel({ last_sync_status: "SUCCESS" })).toBe("نجحت آخر مزامنة");
+  });
+  it("labels every candidate kind as a possibility, in Arabic, with a safe fallback", () => {
+    for (const k of ["duplicates", "contradicts", "extends", "possibly_related", "polarity_conflict"]) {
+      expect(CANDIDATE_LABELS[k]).toMatch(/[\u0600-\u06FF]/);
+      expect(CANDIDATE_LABELS[k]).toMatch(/محتمل|اختلاف|شبه/);
+    }
+    expect(candidateLabel("brand_new_kind")).toBe("علاقة محتملة");
   });
 });
