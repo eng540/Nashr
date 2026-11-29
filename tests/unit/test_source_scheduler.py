@@ -59,8 +59,10 @@ def test_disabled_by_default_interval_floor_and_not_wired_into_startup(monkeypat
     assert sch.interval() == sch.DEFAULT_INTERVAL
     import pathlib
     for p in pathlib.Path("app").rglob("*.py"):
-        if p.name != "source_scheduler.py":
-            assert "source_scheduler" not in p.read_text(), p   # nothing imports/starts it
+        if p.name not in ("source_scheduler.py", "main.py"):
+            assert "source_scheduler" not in p.read_text(), p   # only app/main.py wires it (default OFF, see test_runner_wiring)
+    main = pathlib.Path("app/main.py").read_text()
+    assert main.count("source_scheduler") == 1 and "from app.application.source_scheduler import runner_lifespan" in main
 
 
 def _item(ext, text):

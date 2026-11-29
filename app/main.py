@@ -26,6 +26,8 @@ from app.api.products import router as products_router
 from app.api.artifacts import router as generic_artifacts_router
 from app.api.library_import import router as library_import_router
 from app.api.source_units import router as source_units_router
+from app.application.source_scheduler import runner_lifespan
+from app.infrastructure.database.session import SessionFactory
 from app.api.topic_discovery import router as topic_discovery_router
 from app.api.source_registrations import page_router as source_registry_page_router, router as source_registrations_router
 from app.api.connections import router as connections_router
@@ -208,7 +210,9 @@ async def lifespan(application: FastAPI):
     schedule_task = asyncio.create_task(run_schedule_trigger(), name="nashr-schedule-trigger")
     tasks.append(schedule_task)
     try:
-        yield
+        # Default OFF: runner_lifespan yields without any task unless NASHR_SOURCE_SCHEDULER=1.
+        async with runner_lifespan(SessionFactory):
+            yield
     finally:
         for task in tasks:
             task.cancel()
