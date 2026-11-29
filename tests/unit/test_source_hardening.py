@@ -293,3 +293,31 @@ def test_rss_header_charset_cp1256():
         assert bad[0].title != ar
     except Exception:
         pass
+
+
+def test_dns_saturation_fails_fast_without_queue_growth(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    monkeypatch.setattr(source_fetch, "DNS_TIMEOUT_S", 0.2)
+    release = threading.Event()
+    calls = []
+    def hung(h, p):
+        calls.append(h); release.wait(10); return []
+    monkeypatch.setattr(source_fetch, "_getaddrinfo", hung)
+    slots_before = source_fetch._dns_slots._value
+    def one(_):
+        try:
+            source_fetch.resolve_public("http://slow.test/")
+        except Exception as e:
+            return getattr(e, "code", repr(e))
+    t = time.monotonic()
+    with ThreadPoolExecutor(60) as ex:
+        res = list(ex.map(one, range(60)))
+    assert time.monotonic() - t < 3
+    assert set(res) == {"DNS_FAILED"}
+    assert len(calls) <= source_fetch.DNS_POOL_SIZE            # only admitted lookups ever started
+    assert source_fetch._dns_pool._work_queue.qsize() == 0     # no stale queued futures
+    assert source_fetch._dns_slots._value == 0                 # permits held by the stuck lookups
+    release.set(); time.sleep(0.5)
+    assert source_fetch._dns_slots._value == slots_before      # released on real completion
+    monkeypatch.setattr(source_fetch, "_getaddrinfo", lambda h, p: [(2, 1, 6, "", ("93.184.216.34", p))])
+    assert source_fetch.resolve_public("https://example.org/") == "93.184.216.34"  # recovers

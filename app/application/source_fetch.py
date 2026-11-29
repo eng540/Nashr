@@ -6,6 +6,7 @@ and size, per-operation time, DNS time and total time are capped.
 """
 import ipaddress
 import socket
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from urllib.parse import urlparse
@@ -24,6 +25,10 @@ MAX_REDIRECTS = 3
 # to DNS_POOL_SIZE blocked threads for the resolver's own timeout, never one per request.
 DNS_POOL_SIZE = 4
 _dns_pool = ThreadPoolExecutor(max_workers=DNS_POOL_SIZE, thread_name_prefix="source-dns")
+# Admission control: at most DNS_POOL_SIZE lookups exist at once (running or stuck). A permit is
+# released only when the lookup actually completes, so hung lookups cannot pile up queued
+# futures; when saturated, new lookups fail immediately instead of queueing.
+_dns_slots = threading.BoundedSemaphore(DNS_POOL_SIZE)
 
 _BLOCKED_NETS = [ipaddress.ip_network(n) for n in (
     "64:ff9b::/96",      # NAT64: embeds an arbitrary IPv4
@@ -52,10 +57,18 @@ def resolve_public(url: str) -> str:
         raise SourceError("URL_NOT_ALLOWED")
     if p.username is not None or p.password is not None or "@" in (p.netloc or ""):
         raise SourceError("URL_NOT_ALLOWED")
+    if not _dns_slots.acquire(blocking=False):
+        raise SourceError("DNS_FAILED")  # saturated: fail fast, never queue
     try:
         fut = _dns_pool.submit(_getaddrinfo, p.hostname, p.port or (443 if p.scheme == "https" else 80))
+    except BaseException:
+        _dns_slots.release()
+        raise
+    fut.add_done_callback(lambda _f: _dns_slots.release())  # released on real completion
+    try:
         infos = fut.result(timeout=DNS_TIMEOUT_S)
     except FutureTimeout:
+        fut.cancel()
         raise SourceError("DNS_FAILED") from None
     except (socket.gaierror, UnicodeError, OSError):
         raise SourceError("DNS_FAILED") from None
