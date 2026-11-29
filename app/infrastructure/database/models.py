@@ -1223,3 +1223,31 @@ class NashrAgentTaskModel(Base):
     results:Mapped[list]=mapped_column(JSONB,nullable=False,default=list)
     created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
     updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class SourceRegistrationModel(Base):
+    __tablename__ = "source_registrations"
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    connector_kind: Mapped[str] = mapped_column(String(40), nullable=False)
+    locator: Mapped[str] = mapped_column(String(2000), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(300), nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_sync_status: Mapped[str] = mapped_column(String(20), nullable=False, default="NEVER_RUN")
+    last_error: Mapped[str | None] = mapped_column(String(500))
+    last_item_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    consecutive_failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(__import__("datetime").timezone.utc))
+
+
+class SourceItemModel(Base):
+    __tablename__ = "source_items"
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    registration_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), ForeignKey("source_registrations.id", ondelete="CASCADE"), nullable=False)
+    external_id: Mapped[str] = mapped_column(String(2000), nullable=False)
+    title: Mapped[str] = mapped_column(String(1000), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(120), nullable=False)
+    missing_upstream: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(__import__("datetime").timezone.utc))
