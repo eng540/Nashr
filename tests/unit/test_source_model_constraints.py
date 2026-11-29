@@ -63,3 +63,53 @@ async def test_register_maps_integrity_error_to_409(monkeypatch):
         r = await ac.post("/api/source-registrations", json={"connector_kind": "rss", "locator": "https://e.org/f"})
     assert r.status_code == 409
     assert sess.rolled
+
+
+class _SyncAsAsync:
+    """Minimal AsyncSession look-alike over a real sync SQLite Session (tables from model metadata).
+    after_first_execute() runs once right after the existing-items SELECT: it stands in for a concurrent sync."""
+    def __init__(self, s, after_first_execute=None):
+        self.s, self.hook = s, after_first_execute
+    async def execute(self, stmt):
+        r = self.s.execute(stmt)
+        if self.hook:
+            hook, self.hook = self.hook, None
+            hook()
+        return r
+    async def get(self, model, pk): return self.s.get(model, pk)
+    def add(self, o): self.s.add(o)
+    async def commit(self): self.s.commit()
+    async def rollback(self): self.s.rollback()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_duplicate_item_insert_is_recovered_as_failed_sync(tmp_path):
+    from uuid import uuid4
+    from app.application.source_sync_db import sync_registration, stable_external_id
+    from app.domain.source_ingest import ImportedItem
+    eng = create_engine(f"sqlite:///{tmp_path}/t.db")
+    SourceRegistrationModel.__table__.create(eng)
+    SourceItemModel.__table__.create(eng)
+    with Session(eng) as setup:
+        reg = SourceRegistrationModel(id=uuid4(), connector_kind="rss", locator="https://e.org/f", display_name="a")
+        setup.add(reg); setup.commit(); rid = reg.id
+
+    def rival():  # another sync inserts the same item first and commits
+        with Session(eng) as other:
+            other.add(SourceItemModel(id=uuid4(), registration_id=rid, external_id=stable_external_id("g1"), title="t",
+                      content="c", content_sha256="h0", mime_type="text/plain", missing_upstream=False))
+            other.commit()
+
+    with Session(eng) as mine:
+        row = mine.get(SourceRegistrationModel, rid)
+        out = await sync_registration(_SyncAsAsync(mine, rival), row, lambda: [ImportedItem("g1", "t", "c", "h1")])
+        assert out == {"error": "STORAGE_ERROR"}
+        mine.refresh(row)
+        assert row.last_sync_status == "FAILED" and row.last_error == "STORAGE_ERROR" and row.consecutive_failures == 1
+        # re-sync now sees the rival's row as existing: no duplicate, updated in place, status recovers
+        out2 = await sync_registration(_SyncAsAsync(mine), row, lambda: [ImportedItem("g1", "t", "c", "h1")])
+        assert out2["UPDATED"] == 1 and out2["NEW"] == 0
+        mine.refresh(row)
+        assert row.last_sync_status == "SUCCESS" and row.consecutive_failures == 0
+    with Session(eng) as chk:
+        assert chk.query(SourceItemModel).count() == 1
