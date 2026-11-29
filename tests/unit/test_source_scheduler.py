@@ -254,3 +254,114 @@ async def test_selection_query_is_bounded_and_orders_never_run_first_on_postgres
     sql = str(sel.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
     assert f"LIMIT {sch.MAX_PER_TICK}" in sql                 # the database never returns more than one tick
     assert "last_sync_at ASC NULLS FIRST" in sql              # never-run first (PG sorts NULLs last by default)
+
+
+@pytest.mark.asyncio
+async def test_route_cancel_during_fetch_keeps_source_busy_until_thread_ends(tmp_path, monkeypatch):
+    import threading
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from app.api import source_registrations as api
+    from app.application import source_sync_db
+    from app.infrastructure.database.session import get_session
+    monkeypatch.setenv("NASHR_SOURCE_INGEST_ALLOW_OPEN", "1")
+    eng, ids = _db(tmp_path, [("u", "rss", True)])
+    started, go = threading.Event(), threading.Event()
+
+    def slow(url):
+        started.set(); go.wait(5)
+        return b"<rss><channel><item><guid>1</guid><title>t</title><description>hello world content</description></item></channel></rss>", "application/rss+xml"
+    monkeypatch.setattr(api.source_fetch, "fetch_document", slow)
+    s = Session(eng)
+
+    class _R(_SyncAsAsync):
+        async def refresh(self, o): self.s.refresh(o)
+    app = FastAPI(); app.include_router(api.router)
+    app.dependency_overrides[get_session] = lambda: _R(s)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as ac:
+        t = asyncio.create_task(ac.post(f"/api/source-registrations/{ids['u']}/sync"))
+        while not started.is_set():
+            await asyncio.sleep(0.01)
+        t.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t
+        await asyncio.sleep(0.05)
+        assert ids["u"] in source_sync_db._IN_FLIGHT                     # slot held by the orphan thread
+        r = await ac.post(f"/api/source-registrations/{ids['u']}/sync")
+        assert r.status_code == 409 and r.json()["detail"] == {"code": "SOURCE_BUSY"}
+        go.set()
+        for _ in range(100):
+            if ids["u"] not in source_sync_db._IN_FLIGHT:
+                break
+            await asyncio.sleep(0.02)
+        assert ids["u"] not in source_sync_db._IN_FLIGHT                 # released only when the thread ended
+    s.close()
+
+
+class _StallSession(_SyncAsAsync):
+    """Blocks forever on the first DB call (the sync/commit phase), after the fetch has finished."""
+    def __init__(self, s):
+        super().__init__(s); self.entered = asyncio.Event()
+    async def execute(self, stmt):
+        if "source_items" in str(stmt):
+            self.entered.set(); await asyncio.Event().wait()
+        return await super().execute(stmt)
+    async def refresh(self, o): self.s.refresh(o)
+
+
+@pytest.mark.asyncio
+async def test_tick_cancelled_in_sync_phase_releases_slot_and_recovers(tmp_path):
+    from app.application import source_sync_db
+    eng, ids = _db(tmp_path, [("a", "rss", True)])
+    with Session(eng) as s:
+        st = _StallSession(s)
+        t = asyncio.create_task(sch.run_due(st, now=NOW, fetch=lambda r: [_item("a", "hello world content one")], base=BASE))
+        await asyncio.wait_for(st.entered.wait(), 5)
+        t.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t
+        await asyncio.sleep(0.02)
+        assert ids["a"] not in source_sync_db._IN_FLIGHT and not sch._outstanding and not sch._state["running"]
+        r = await sch.run_due(_SyncAsAsync(s), now=NOW, fetch=lambda r: [_item("a", "hello world content one")], base=BASE)
+        assert r["succeeded"] == 1
+
+
+@pytest.mark.asyncio
+async def test_tick_fetch_failure_and_precancel_release_slot(tmp_path):
+    from app.application import source_sync_db
+    eng, ids = _db(tmp_path, [("a", "rss", True)])
+    with Session(eng) as s:
+        r = await sch.run_due(_SyncAsAsync(s), now=NOW, fetch=lambda row: (_ for _ in ()).throw(RuntimeError("x")), base=BASE)
+        assert r["failed"] == 1 and ids["a"] not in source_sync_db._IN_FLIGHT
+        t = asyncio.create_task(sch.run_due(_SyncAsAsync(s), now=NOW + timedelta(days=3), fetch=lambda row: [], base=BASE))
+        t.cancel()                                    # cancelled before it ever started
+        with pytest.raises(asyncio.CancelledError):
+            await t
+        await asyncio.sleep(0.02)
+        assert ids["a"] not in source_sync_db._IN_FLIGHT and not sch._state["running"]
+
+
+@pytest.mark.asyncio
+async def test_route_cancelled_in_sync_phase_releases_slot(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from app.api import source_registrations as api
+    from app.application import source_sync_db
+    from app.infrastructure.database.session import get_session
+    monkeypatch.setenv("NASHR_SOURCE_INGEST_ALLOW_OPEN", "1")
+    eng, ids = _db(tmp_path, [("u", "rss", True)])
+    monkeypatch.setattr(api.source_fetch, "fetch_document", lambda u: (
+        b"<rss><channel><item><guid>1</guid><title>t</title><description>hello world content</description></item></channel></rss>", "application/rss+xml"))
+    s = Session(eng)
+    st = _StallSession(s)
+    app = FastAPI(); app.include_router(api.router)
+    app.dependency_overrides[get_session] = lambda: st
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as ac:
+        t = asyncio.create_task(ac.post(f"/api/source-registrations/{ids['u']}/sync"))
+        await asyncio.wait_for(st.entered.wait(), 5)
+        t.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t
+        await asyncio.sleep(0.05)
+        assert ids["u"] not in source_sync_db._IN_FLIGHT        # no worker left: the finally released it
+    s.close()

@@ -102,15 +102,7 @@ async def run_due(session, *, now: datetime | None = None, fetch=fetch_url_items
             if not source_sync_db.try_acquire(row.id):   # an upload/manual sync of this source is running
                 busy += 1
                 continue
-            handed_off = False
-            try:
-                res = await _one(session, row, fetch)
-            except asyncio.CancelledError:
-                handed_off = True       # the fetch worker's done-callback now owns the source slot
-                raise
-            finally:
-                if not handed_off:
-                    source_sync_db.release(row.id)
+            res = await _one(session, row, fetch)   # _one owns releasing the source slot
             failed += 1 if "error" in res else 0
             ok += 0 if "error" in res else 1
         return {"due_selected": len(picked), "succeeded": ok, "failed": failed, "busy_skipped": busy}
@@ -119,25 +111,33 @@ async def run_due(session, *, now: datetime | None = None, fetch=fetch_url_items
 
 
 async def _one(session, row, fetch) -> dict:
+    """Owns the source slot taken by the caller. Released when this call ends, EXCEPT if cancelled while the
+    fetch thread still runs: then the worker's end releases it (never earlier, never leaked)."""
     rid = row.id
-    fut = asyncio.ensure_future(asyncio.to_thread(fetch, row))
-    _outstanding.add(fut)
-
-    def done(f):
-        _outstanding.discard(f)
-        if not f.cancelled():
-            f.exception()   # retrieved: an abandoned failure is never "never retrieved"
-    fut.add_done_callback(done)
+    handed_off = False
     try:
-        items, err = await asyncio.shield(fut), None
-    except asyncio.CancelledError:
-        fut.add_done_callback(lambda f: source_sync_db.release(rid))   # slot held until the worker ends
-        raise
-    except Exception as exc:  # recorded by sync_registration as a reason code
-        items, err = None, exc
+        fut = asyncio.ensure_future(asyncio.to_thread(fetch, row))
+        _outstanding.add(fut)
 
-    def get():
-        if err is not None:
-            raise err
-        return items
-    return await sync_registration(session, row, get)
+        def done(f):
+            _outstanding.discard(f)
+            if not f.cancelled():
+                f.exception()   # retrieved: an abandoned failure is never "never retrieved"
+        fut.add_done_callback(done)
+        try:
+            items, err = await asyncio.shield(fut), None
+        except asyncio.CancelledError:
+            handed_off = True
+            fut.add_done_callback(lambda f: source_sync_db.release(rid))   # slot held until the worker ends
+            raise
+        except Exception as exc:  # recorded by sync_registration as a reason code
+            items, err = None, exc
+
+        def get():
+            if err is not None:
+                raise err
+            return items
+        return await sync_registration(session, row, get)   # a cancel here leaves no worker: finally releases
+    finally:
+        if not handed_off:
+            source_sync_db.release(rid)

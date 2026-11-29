@@ -43,6 +43,17 @@ async def override():
     finally:
         sess.s.close()
 
+SLOW = float(os.environ.get("REAL_BACKEND_SLOW_FETCH", "0") or 0)
+if SLOW:  # harness only: a deterministic, slow, offline fetch so two real HTTP syncs can overlap
+    import time
+    from app.application import source_fetch
+    _RSS = ("<rss><channel><title>t</title><item><guid>1</guid><title>خبر</title>"
+            "<description>نص الخبر الكامل للتجربة هنا</description></item></channel></rss>").encode()
+
+    def _slow(url, deadline_s=0):
+        time.sleep(SLOW)
+        return _RSS, "application/rss+xml"
+    source_fetch.fetch_document = _slow
 app = create_app()
 app.dependency_overrides[get_session] = override
 uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")

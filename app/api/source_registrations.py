@@ -173,29 +173,35 @@ async def sync(rid: UUID, session: AsyncSession = Depends(get_session)):
     if row.connector_kind not in URL_KINDS:
         raise HTTPException(409, "file sources sync by upload")
     _acquire_or_busy(row.id)
+    handed_off = False
     try:
-        return await _do_sync(session, row)
+        def work():
+            data, ctype = source_fetch.fetch_document(row.locator)
+            if row.connector_kind == "rss":
+                return rss.parse_feed(data, ctype)
+            return webpage.import_page(row.locator, decode_bytes(data, sniff_declared(data, ctype)))
+        rid_ = row.id
+        fut = asyncio.ensure_future(asyncio.to_thread(work))  # blocking network work runs off the event loop
+        fut.add_done_callback(lambda f: f.cancelled() or f.exception())   # an abandoned failure is never "never retrieved"
+        try:
+            items, err = await asyncio.shield(fut), None
+        except asyncio.CancelledError:
+            handed_off = True   # the client went away but the fetch thread still runs: its end releases the source
+            fut.add_done_callback(lambda f: source_sync_db.release(rid_))
+            raise
+        except Exception as exc:  # failures are recorded by the sync service
+            items, err = None, exc
+
+        def fetch():
+            if err is not None:
+                raise err
+            return items
+        counts = await sync_registration(session, row, fetch)
+        await session.refresh(row)
+        return {"counts": counts, **_out(row)}
     finally:
-        source_sync_db.release(row.id)
-
-
-async def _do_sync(session, row):
-    def work():
-        data, ctype = source_fetch.fetch_document(row.locator)
-        if row.connector_kind == "rss":
-            return rss.parse_feed(data, ctype)
-        return webpage.import_page(row.locator, decode_bytes(data, sniff_declared(data, ctype)))
-    try:  # blocking network work runs off the event loop; failures are recorded by the sync service
-        items, err = await asyncio.to_thread(work), None
-    except Exception as exc:
-        items, err = None, exc
-    def fetch():
-        if err is not None:
-            raise err
-        return items
-    counts = await sync_registration(session, row, fetch)
-    await session.refresh(row)
-    return {"counts": counts, **_out(row)}
+        if not handed_off:
+            source_sync_db.release(row.id)
 
 
 @router.post("/{rid}/upload")
