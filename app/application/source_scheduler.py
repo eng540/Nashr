@@ -7,7 +7,9 @@ needs a migration), so one global interval applies with failure backoff.
 Only active rss/web registrations are synced. File sources sync by upload and are never fetched.
 """
 import asyncio
+import logging
 import os
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import and_, or_, select
@@ -19,6 +21,7 @@ from app.application import source_sync_db
 from app.application.source_sync_db import sync_registration
 from app.infrastructure.database.models import SourceRegistrationModel
 
+logger = logging.getLogger(__name__)
 URL_KINDS = ("rss", "web")
 DEFAULT_INTERVAL = timedelta(hours=6)
 MIN_INTERVAL = timedelta(minutes=15)
@@ -141,3 +144,64 @@ async def _one(session, row, fetch) -> dict:
     finally:
         if not handed_off:
             source_sync_db.release(rid)
+
+
+MIN_PERIOD_S = 60.0
+STOP_WAIT_S = 15.0
+
+
+class SourceSyncRunner:
+    """Background loop that calls run_due. NOT wired into the app: only constructed by `runner_lifespan`,
+    which does nothing unless NASHR_SOURCE_SCHEDULER=1. Clock, sleep and fetch are injectable so tests
+    control time and never touch the network. stop() cancels the loop and then waits for any fetch worker
+    still running, so shutdown leaves no thread, slot or task behind."""
+
+    def __init__(self, session_factory, *, fetch=fetch_url_items, clock=None, sleep=asyncio.sleep,
+                 period_s: float = 300.0, base: timedelta | None = None):
+        self._factory, self._fetch, self._sleep = session_factory, fetch, sleep
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self.period_s = max(float(period_s), MIN_PERIOD_S)
+        self._base, self._task = base, None
+        self.ticks = self.errors = 0
+
+    async def start(self) -> None:
+        if self._task is None:
+            self._task = asyncio.create_task(self._loop())
+
+    async def _loop(self) -> None:
+        while True:
+            try:
+                async with self._factory() as session:
+                    await run_due(session, now=self._clock(), fetch=self._fetch, base=self._base)
+                self.ticks += 1
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:   # class name only: a failing tick never kills the loop
+                self.errors += 1
+                logger.warning("source scheduler tick failed: %s", type(exc).__name__)
+            await self._sleep(self.period_s)
+
+    async def stop(self) -> None:
+        t, self._task = self._task, None
+        if t is not None:
+            t.cancel()
+            try:
+                await t
+            except asyncio.CancelledError:
+                pass
+        if _outstanding:   # a cancelled tick leaves its fetch worker running: wait for it to end
+            await asyncio.wait(set(_outstanding), timeout=STOP_WAIT_S)
+
+
+@asynccontextmanager
+async def runner_lifespan(session_factory, **kw):
+    """Default OFF. With NASHR_SOURCE_SCHEDULER=1 it runs a SourceSyncRunner for the app's lifetime."""
+    if not enabled():
+        yield None
+        return
+    r = SourceSyncRunner(session_factory, **kw)
+    await r.start()
+    try:
+        yield r
+    finally:
+        await r.stop()
