@@ -68,7 +68,7 @@ def validate(items) -> str | None:
         if not isinstance(o, Opportunity) or not isinstance(o.question, str) or not isinstance(o.rationale, str):
             return "bad_item"
         q = o.question.strip()
-        if not q or len(q) > MAX_TEXT or not o.rationale.strip() or len(o.rationale) > MAX_RATIONALE:
+        if not q or len(o.question) > MAX_TEXT or not o.rationale.strip() or len(o.rationale) > MAX_RATIONALE:
             return "bad_item"
         if not isinstance(o.sources, (list, tuple)) or not o.sources or len(o.sources) > MAX_SOURCES:
             return "missing_or_bad_source"

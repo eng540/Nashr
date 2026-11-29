@@ -46,3 +46,14 @@ async def test_malformed_and_oversized_provider_output_http_200_blocker_no_leak(
             app.dependency_overrides[get_provider] = lambda p=prov: p
             r = await c.post("/api/discovery/topic-start", json={"topic": "t"}, headers=H)
             assert r.status_code == 200 and r.json()["status"] == "blocked" and len(r.content) < 1000
+
+
+@pytest.mark.asyncio
+async def test_padded_question_http_blocker_small(monkeypatch):
+    from app.application.topic_discovery import Opportunity
+    app, ix, eng = build(monkeypatch)
+    items = _ops(); items[0] = Opportunity(" " * 5_000_000 + "q؟", "r", items[0].sources)
+    app.dependency_overrides[get_provider] = lambda: Fake(items)
+    async with client(app) as c:
+        r = await c.post("/api/discovery/topic-start", json={"topic": "t"}, headers=H)
+        assert r.status_code == 200 and r.json()["status"] == "blocked" and len(r.content) < 1000

@@ -97,3 +97,11 @@ def test_cancel_and_systemexit_propagate():
         with pytest.raises(asyncio.CancelledError): await t
     run(go())
     with pytest.raises(SystemExit): run(discover_topic(Fake(exc=SystemExit()), "t"))
+
+
+def test_padded_question_bounded_on_raw_length():
+    b = _ops(); b[0] = Opportunity(" " * 5_000_000 + "سؤال؟", "r", b[0].sources)
+    assert validate(b) == "bad_item"
+    b[0] = Opportunity(" " * 400 + "سؤال؟", "r", b[0].sources)
+    assert validate(b) is None
+    assert run(discover_topic(Fake([Opportunity(" " * 5_000_000 + "q", "r", _ops()[0].sources)] + _ops(4)), "t"))["blocker"]["code"] == "provider_invalid_bad_item"
