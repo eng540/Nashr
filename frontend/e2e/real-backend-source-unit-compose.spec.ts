@@ -11,6 +11,13 @@ test("select units, compose, refuse single-source compose, relate", async ({ bro
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, baseURL: BASE });
   const p = await ctx.newPage();
   const H = { origin: BASE! };
+  const PW = process.env.JOURNEY_AUTH_PW;   // optional: auth-on server; log in over HTTP and install the cookie (Secure cookie is not stored by Chromium on plain http)
+  if (PW) {
+    const login = await ctx.request.post("/api/auth/login", { form: { username: "admin", password: PW }, maxRedirects: 0 });
+    expect(login.status()).toBe(303);
+    const [nv] = login.headersArray().find((h) => h.name.toLowerCase() === "set-cookie")!.value.split(";"); const eq = nv.indexOf("=");
+    await ctx.addCookies([{ name: nv.slice(0, eq), value: nv.slice(eq + 1), url: BASE! }]);
+  }
   async function source(name: string, body: string) {
     const reg = await (await ctx.request.post("/api/source-registrations", { headers: H, data: { connector_kind: "text", locator: name, display_name: name } })).json();
     const up = await ctx.request.post(`/api/source-registrations/${reg.id}/upload`, { headers: H, multipart: { file: { name: "a.txt", mimeType: "text/plain", buffer: Buffer.from(body, "utf-8") } } });

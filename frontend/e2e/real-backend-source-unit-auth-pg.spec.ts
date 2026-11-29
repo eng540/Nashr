@@ -30,6 +30,8 @@ test("auth-on + PG: refused when signed out, multi-window read to exact end, uni
   const reg = await (await ctx.request.post("/api/source-registrations", { headers: H, data: { connector_kind: "text", locator: "pg-doc", display_name: "وثيقة PG (تجريبية)" } })).json();
   const up = await ctx.request.post(`/api/source-registrations/${reg.id}/upload`, { headers: H, multipart: { file: { name: "a.txt", mimeType: "text/plain", buffer: Buffer.from(body, "utf-8") } } });
   expect(up.status()).toBe(200);
+  const items = await (await ctx.request.get(`/api/source-items?registration_id=${reg.id}`)).json();
+  expect(items.items[0].length).toBe(8000);   // SQL length(): characters on a UTF8 database (bytes on SQL_ASCII)
   await p.goto("/source-registry");
   const panel = p.getByRole("region", { name: "إنشاء وحدة من نص مصدر" });
   await panel.getByLabel("المصدر").selectOption({ label: "وثيقة PG (تجريبية)" });
