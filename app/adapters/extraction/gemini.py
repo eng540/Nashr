@@ -34,6 +34,7 @@ from app.domain.extraction import (
     ITopicMaterialDiscoverer,
 )
 from app.domain.sources import Source
+from app.domain.claim_grounding import ground_ideas
 
 logger = logging.getLogger(__name__)
 
@@ -724,11 +725,37 @@ class GeminiExtractor(IExtractor):
 يمكن أن تكون المادة فكرة، اقتباساً، قصة، موقفاً، معنى، سؤالاً، جواباً، معلومة، وصفاً، شخصية، حدثاً، شعراً، مقطعاً أدبياً، مقارنة، مفارقة، درساً، أو أي مادة أخرى ذات قيمة تحريرية. ركّز على الدرر الفكرية والمعاني الجوهرية والمواقف العملية المباشرة.
 لا تستخدم قائمة مغلقة لأنواع المحتوى. حافظ على معنى المصدر ولا تخترع معلومات أو اقتباسات.
 إذا أمكن تحديد الصفحة أو الموضع من الوثيقة، أعده في source_reference. لا تخمن أرقام الصفحات.
-رقّم المواد بترتيب ظهورها أو أهميتها ابتداءً من 1، ولا تستخدم الرقم لفرض عدد معين."""
+رقّم المواد بترتيب ظهورها أو أهميتها ابتداءً من 1، ولا تستخدم الرقم لفرض عدد معين.
+اجعل original_text مقتطفاً حرفياً منسوخاً من الوثيقة دون تغيير، وكل مادة تحمل فكرة واحدة فقط."""
+
+    # Below this many extracted characters the PDF is treated as scanned: the
+    # lexical grounding check cannot run, so ideas are kept and flagged unverified.
+    MIN_TEXT_CHARS_FOR_GROUNDING = 200
 
     def __init__(self, client: genai.Client | None = None, model: str | None = None) -> None:
         self.client = client or create_gemini_client(api_key=os.getenv("GEMINI_API_KEY"))
         self.model = model or os.getenv("GEMINI_MODEL")
+        self.last_grounding_report: dict[str, object] = {}
+
+    @staticmethod
+    def _pdf_text(path: str) -> str:
+        try:
+            with quiet_known_pypdf_warnings():
+                return "\n".join((page.extract_text() or "") for page in PdfReader(path).pages)
+        except Exception:
+            return ""
+
+    def _apply_grounding(self, source: Source, ideas: list[ExtractedIdea]) -> list[ExtractedIdea]:
+        text = self._pdf_text(source.storage_path)
+        if len(text.strip()) < self.MIN_TEXT_CHARS_FOR_GROUNDING:
+            self.last_grounding_report = {"checked": False, "reason": "no_extractable_text", "kept": len(ideas), "rejected": 0}
+            return ideas
+        accepted, rejected = ground_ideas(text, ideas)
+        self.last_grounding_report = {"checked": True, "kept": len(accepted), "rejected": len(rejected)}
+        return [
+            ExtractedIdea(n, i.title, i.content, i.original_text, i.source_reference, i.kind)
+            for n, i in enumerate(accepted, start=1)
+        ]
 
     async def extract(self, source: Source) -> list[ExtractedIdea]:
         if source.mime_type != "application/pdf":
@@ -753,4 +780,4 @@ class GeminiExtractor(IExtractor):
         ideas = [ExtractedIdea(i.position, i.title, i.content, i.original_text, i.source_reference, i.kind) for i in parsed.ideas]
         if [idea.position for idea in ideas] != list(range(1, len(ideas) + 1)):
             raise ValueError("Gemini returned invalid material positions.")
-        return ideas
+        return self._apply_grounding(source, ideas)
