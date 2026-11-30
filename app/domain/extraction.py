@@ -13,7 +13,7 @@ class ExtractedIdea:
     original_text: str | None = None
     source_reference: str | None = None
     kind: str | None = None
-    # None = not checked. "grounded", "ungrounded", "unverifiable" or "unchecked" (no usable source text).
+    # None = not checked. "grounded_exact", "grounded_weak", "ungrounded", "unverifiable" or "unchecked" (no usable source text).
     grounding: str | None = None
 
 

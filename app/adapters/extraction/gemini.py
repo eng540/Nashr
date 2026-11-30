@@ -763,7 +763,7 @@ class GeminiExtractor(IExtractor):
             return [replace(i, grounding="unchecked") for i in ideas], report
         results = grade_ideas("\n".join(pages), ideas)
         keep, report = apply_policy(ideas, results)
-        out = [replace(ideas[i], grounding=results[i].status) for i in keep]
+        out = [replace(ideas[i], grounding=results[i].label) for i in keep]
         out = [replace(i, position=n) for n, i in enumerate(out, start=1)]
         level = logging.WARNING if (report.mode == "flagged_only" or report.ungrounded or report.unverifiable) else logging.INFO
         logger.log(level, "GROUNDING_REPORT source=%s %s", source.id, report.as_dict())

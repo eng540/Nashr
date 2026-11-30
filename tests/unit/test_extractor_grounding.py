@@ -29,7 +29,7 @@ def test_minority_ungrounded_dropped_flagged_and_renumbered(monkeypatch, caplog)
     ideas = [_i(1, GOOD), _i(2, GOOD), _i(3, BAD), _i(4, GOOD)]
     with caplog.at_level(logging.INFO):
         out, rep = ex._apply_grounding(SRC, ideas)
-    assert [i.position for i in out] == [1, 2, 3] and {i.grounding for i in out} == {"grounded"}
+    assert [i.position for i in out] == [1, 2, 3] and {i.grounding for i in out} == {"grounded_exact"}
     assert rep.mode == "dropped" and rep.dropped == 1 and "GROUNDING_REPORT" in caplog.text
 
 
@@ -39,7 +39,7 @@ def test_majority_failure_keeps_all_and_flags(monkeypatch, caplog):
     with caplog.at_level(logging.WARNING):
         out, rep = ex._apply_grounding(SRC, ideas)
     assert len(out) == 3 and rep.mode == "flagged_only"
-    assert [i.grounding for i in out] == ["grounded", "ungrounded", "ungrounded"]
+    assert [i.grounding for i in out] == ["grounded_exact", "ungrounded", "ungrounded"]
     assert "GROUNDING_REPORT" in caplog.text
 
 

@@ -84,3 +84,39 @@ def test_words_tier_tolerates_scrambled_order_but_not_invented_words():
     assert check_card(src, scrambled).match == "words"
     invented = {"claim": "الصبر مفتاح", "source_quote": "الفرج مفتاح الحرب والسلاح قرين الجيش والعلم نور الطيران"}
     assert check_card(src, invented).status == UNGROUNDED
+
+
+def test_label_distinguishes_exact_from_weak():
+    src = "الصبر مفتاح الفرج الشكر قرين النعمة العلم نور القلوب الحلم زينة العقل"
+    exact = check_card(src, {"claim": "الصبر مفتاح", "source_quote": "الصبر مفتاح الفرج الشكر قرين النعمة"})
+    weak = check_card(src, {"claim": "الصبر مفتاح", "source_quote": "القلوب نور العلم النعمة قرين الشكر الفرج مفتاح"})
+    assert exact.label == "grounded_exact" and weak.label == "grounded_weak" and weak.match in ("words", "skeleton")
+
+
+def test_words_tier_requires_words_close_together():
+    near = "الصبر مفتاح الفرج الشكر قرين النعمة العلم نور القلوب"
+    far = " ".join(["الصبر", "مفتاح", "الفرج"] + ["كلمة%d" % i for i in range(60)] + ["الشكر", "قرين", "النعمة", "العلم", "نور", "القلوب"])
+    quote = {"claim": "الصبر مفتاح", "source_quote": "القلوب نور العلم النعمة قرين الشكر الفرج مفتاح الصبر"}
+    assert check_card(near, quote).match in ("words", "skeleton")
+    assert check_card(far, quote).status == UNGROUNDED
+
+
+def test_claim_word_check_strips_arabic_prefixes():
+    card = {"claim": "والصبر", "source_quote": "الصبر مفتاح الفرج الشكر قرين النعمة"}
+    assert check_card("الصبر مفتاح الفرج الشكر قرين النعمة", card).status == GROUNDED
+
+
+def test_exactly_half_failing_still_drops_but_above_half_flags():
+    good = "هدف إسرائيل واضح ولم يتغير"
+    bad = "نص مخترع لا وجود له في المصدر"
+    half = [_idea(1, good), _idea(2, good), _idea(3, bad), _idea(4, bad)]
+    keep, rep = apply_policy(half, grade_ideas(SOURCE, half))
+    assert rep.mode == "dropped" and keep == [0, 1]
+    more = half + [_idea(5, bad)]
+    keep, rep = apply_policy(more, grade_ideas(SOURCE, more))
+    assert rep.mode == "flagged_only" and keep == [0, 1, 2, 3, 4]
+
+
+def test_no_global_cache_of_whole_sources():
+    import app.domain.claim_grounding as m
+    assert not any(hasattr(f, "cache_info") for f in vars(m).values())
