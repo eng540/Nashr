@@ -34,8 +34,8 @@ The migrations are additive only (4 new tables). So the safe rollback is NOT a d
 3. No migrations or sensitive production changes without prior approval. This stack contains two.
 Open item for gate 1: root cause of the earlier exposure is undetermined (plan File: Railway logs show no deploy or variable change; restart-gap hypothesis unproven). The proposed alternative is the fail-closed 401 regression check on every release (an anonymous request to a protected endpoint must return 401) plus an alert if one returns 200.
 
-## Live preflight facts (read-only, 2026-11-30)
-- Live DB alembic revision 0089_nashr_agent_tasks (drift: none). Encoding UTF8 (en_US.utf8). PostgreSQL 18.6. The four new tables do not exist live. Row counts are estimates from Railway stats (for example artifacts 1315, sources 1219, posts 97, publications 48).
+## Live preflight facts (author's read-only observation in the Railway UI, 2026-11-30)
+- Live DB alembic revision reads 0089_nashr_agent_tasks (only the revision id was compared; no schema comparison against the 0089 chain was done). Encoding UTF8 (en_US.utf8). PostgreSQL 18.6. The four new tables do not exist live. Row counts are estimates from Railway's stats view (for example artifacts 1315, sources 1219, posts 97, publications 48).
 - Railway shows no backups for the live database; automatic backups need the paid Pro plan. A live dump-restore has NOT been proven (the connection secret was not moved through any transcript).
 - Migration, dump and restore, and downgrade were re-run on a disposable PostgreSQL 18.6 (UTF8): upgrade 0089 to 0091 creates the 4 tables; dumps at 0089 and 0091 restore; a restored 0089 dump upgrades to 0091; downgrade to 0089 works. Old-build-boots-on-0091 was proven on PG 14 only.
 - Nashr service: source eng540/Nashr, branch main, AUTO DEPLOY ON PUSH, Wait for CI off. So a push to main deploys and runs migrations 0090 and 0091 on the live database via the start command.
