@@ -57,3 +57,17 @@ def split_cards(source_text: str, cards: list[dict]) -> tuple[list[dict], list[t
         result = check_card(source_text, card)
         (accepted.append(card) if result.grounded else rejected.append((card, result)))
     return accepted, rejected
+
+
+def ground_ideas(source_text: str, ideas: list) -> tuple[list, list]:
+    """Split ExtractedIdea-like objects by whether ``original_text`` is in the source.
+
+    Ideas with no ``original_text`` are rejected: an extracted material must
+    carry the span it came from.
+    """
+    accepted: list = []
+    rejected: list = []
+    for idea in ideas:
+        card = {"claim": getattr(idea, "content", ""), "source_quote": getattr(idea, "original_text", None)}
+        (accepted if check_card(source_text, card).grounded else rejected).append(idea)
+    return accepted, rejected

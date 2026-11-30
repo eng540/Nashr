@@ -29,3 +29,14 @@ def test_missing_quote_rejected_and_split():
 
 def test_normalize_idempotent():
     assert normalize(normalize(SOURCE)) == normalize(SOURCE)
+
+
+def test_ground_ideas_uses_original_text():
+    from app.domain.claim_grounding import ground_ideas
+    from app.domain.extraction import ExtractedIdea
+
+    ok = ExtractedIdea(1, "t", "c", original_text="هدف إسرائيل واضح ولم يتغير")
+    no_span = ExtractedIdea(2, "t", "c", original_text=None)
+    fake = ExtractedIdea(3, "t", "c", original_text="نص غير موجود في المصدر إطلاقا")
+    accepted, rejected = ground_ideas(SOURCE, [ok, no_span, fake])
+    assert accepted == [ok] and rejected == [no_span, fake]
