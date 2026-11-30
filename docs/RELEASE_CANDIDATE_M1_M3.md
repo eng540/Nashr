@@ -5,7 +5,7 @@ Base: origin/main 02e78a3b. Stack: commits D9..D51 on branch exec/m1-ui2 (head e
 
 ## What a deploy of this stack does on the live system
 - `railway.toml` startCommand runs `python scripts/migrate.py` on every deploy. Deploying this stack therefore RUNS migrations 0090 and 0091 on the live database. A merge to the branch Railway deploys is a production publish AND a migration.
-- Alembic: single head 0091_source_units, chain 0088 > 0089 > 0090 > 0091 (checked with `alembic heads`). The live database revision was NOT read; drift against 0089 is unverified.
+- Alembic: single head 0091_source_units, chain 0088 > 0089 > 0090 > 0091 (checked with `alembic heads`). The live revision id was read as 0089 (see the live preflight section); no schema comparison was done.
 - 0090 creates source_registrations, source_items. 0091 creates source_units, source_unit_relations. No existing table is altered or read. Rollback: `alembic downgrade 0089_nashr_agent_tasks` drops those four tables (and their indexes); source data entered after the release is lost on downgrade (no backup exists per the Railway notes).
 - Tested on disposable PostgreSQL 14.25 (UTF8): upgrade to head, journeys with auth ON. Never run on the live DB.
 
@@ -43,4 +43,4 @@ Open item for gate 1: root cause of the earlier exposure is undetermined (plan F
 - Release-day step: take a pg_dump -Fc with a PG 18 client from a place that can hold the connection secret and restore it to a scratch database before deploying.
 
 ## Known technical gaps (not claimed done)
-Live DB encoding and revision unread. HTTPS browser login and a real phone viewport unproven. Real periodic sync over days unseen. Real provider response never seen. Contradiction heuristics only characterized on 16 synthetic pairs. Login limiter is partial (spoofable per client, replica-local, owner lockout possible). Single shared password.
+Live DB revision id and encoding were read once by the author (see the live preflight section); a live schema comparison and a live backup-restore were not done. HTTPS browser login and a real phone viewport unproven. Real periodic sync over days unseen. Real provider response never seen. Contradiction heuristics only characterized on 16 synthetic pairs. Login limiter is partial (spoofable per client, replica-local, owner lockout possible). Single shared password.
