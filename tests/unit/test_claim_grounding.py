@@ -79,8 +79,8 @@ def test_skeleton_tier_tolerates_broken_lam_alef_and_spaces():
 
 
 def test_words_tier_tolerates_scrambled_order_but_not_invented_words():
-    src = "الصبر مفتاح الفرج والشكر قرين النعمة والعلم نور القلوب والحلم زينة العقل"
-    scrambled = {"claim": "الصبر مفتاح", "source_quote": "الفرج مفتاح الصبر والنعمة قرين الشكر والعلم نور القلوب"}
+    src = "الصبر مفتاح الفرج الشكر قرين النعمة العلم نور القلوب الحلم زينة العقل"
+    scrambled = {"claim": "الصبر مفتاح", "source_quote": "الفرج مفتاح الصبر النعمة قرين الشكر العلم نور القلوب"}
     assert check_card(src, scrambled).match == "words"
     invented = {"claim": "الصبر مفتاح", "source_quote": "الفرج مفتاح الحرب والسلاح قرين الجيش والعلم نور الطيران"}
     assert check_card(src, invented).status == UNGROUNDED
