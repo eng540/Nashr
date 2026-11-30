@@ -34,7 +34,9 @@ from app.domain.extraction import (
     ITopicMaterialDiscoverer,
 )
 from app.domain.sources import Source
-from app.domain.claim_grounding import ground_ideas
+from dataclasses import replace
+
+from app.domain.claim_grounding import GroundingReport, apply_policy, grade_ideas
 
 logger = logging.getLogger(__name__)
 
@@ -728,39 +730,56 @@ class GeminiExtractor(IExtractor):
 رقّم المواد بترتيب ظهورها أو أهميتها ابتداءً من 1، ولا تستخدم الرقم لفرض عدد معين.
 اجعل original_text مقتطفاً حرفياً منسوخاً من الوثيقة دون تغيير، وكل مادة تحمل فكرة واحدة فقط."""
 
-    # Below this many extracted characters the PDF is treated as scanned: the
-    # lexical grounding check cannot run, so ideas are kept and flagged unverified.
-    MIN_TEXT_CHARS_FOR_GROUNDING = 200
+    # A page counts as "has text" at this many characters; grounding runs only
+    # when at least MIN_TEXT_PAGE_SHARE of the pages have text (else scanned/unusable).
+    MIN_PAGE_CHARS = 40
+    MIN_TEXT_PAGE_SHARE = 0.5
 
     def __init__(self, client: genai.Client | None = None, model: str | None = None) -> None:
         self.client = client or create_gemini_client(api_key=os.getenv("GEMINI_API_KEY"))
         self.model = model or os.getenv("GEMINI_MODEL")
-        self.last_grounding_report: dict[str, object] = {}
 
     @staticmethod
-    def _pdf_text(path: str) -> str:
+    def _pdf_pages(path: str) -> list[str] | None:
+        """Per-page text, or None when the PDF cannot be read (never fails open silently)."""
         try:
             with quiet_known_pypdf_warnings():
-                return "\n".join((page.extract_text() or "") for page in PdfReader(path).pages)
+                return [(page.extract_text() or "") for page in PdfReader(path).pages]
         except Exception:
-            return ""
+            logger.warning("GROUNDING_PDF_TEXT_ERROR path_unreadable", exc_info=True)
+            return None
 
-    def _apply_grounding(self, source: Source, ideas: list[ExtractedIdea]) -> list[ExtractedIdea]:
-        text = self._pdf_text(source.storage_path)
-        if len(text.strip()) < self.MIN_TEXT_CHARS_FOR_GROUNDING:
-            self.last_grounding_report = {"checked": False, "reason": "no_extractable_text", "kept": len(ideas), "rejected": 0}
-            return ideas
-        accepted, rejected = ground_ideas(text, ideas)
-        self.last_grounding_report = {"checked": True, "kept": len(accepted), "rejected": len(rejected)}
-        return [
-            ExtractedIdea(n, i.title, i.content, i.original_text, i.source_reference, i.kind)
-            for n, i in enumerate(accepted, start=1)
-        ]
+    def _apply_grounding(self, source: Source, ideas: list[ExtractedIdea]) -> tuple[list[ExtractedIdea], GroundingReport]:
+        pages = self._pdf_pages(source.storage_path)
+        if pages is None:
+            reason = "pdf_text_error"
+        else:
+            with_text = sum(1 for t in pages if len(t.strip()) >= self.MIN_PAGE_CHARS)
+            share = with_text / len(pages) if pages else 0.0
+            reason = "" if share >= self.MIN_TEXT_PAGE_SHARE else f"low_text_density:{with_text}/{len(pages)}"
+        if reason:
+            report = GroundingReport(False, len(ideas), mode="unchecked", reason=reason)
+            logger.warning("GROUNDING_UNCHECKED source=%s reason=%s ideas=%d", source.id, reason, len(ideas))
+            return [replace(i, grounding="unchecked") for i in ideas], report
+        results = grade_ideas("\n".join(pages), ideas)
+        keep, report = apply_policy(ideas, results)
+        out = [replace(ideas[i], grounding=results[i].status) for i in keep]
+        out = [replace(i, position=n) for n, i in enumerate(out, start=1)]
+        level = logging.WARNING if (report.mode == "flagged_only" or report.ungrounded or report.unverifiable) else logging.INFO
+        logger.log(level, "GROUNDING_REPORT source=%s %s", source.id, report.as_dict())
+        return out, report
+
+    async def extract_with_report(self, source: Source) -> tuple[list[ExtractedIdea], GroundingReport]:
+        if source.mime_type != "application/pdf":
+            raise ValueError("Gemini extraction requires a PDF source.")
+        ideas = await asyncio.to_thread(self._extract_sync, source)
+        return await asyncio.to_thread(self._apply_grounding, source, ideas)
 
     async def extract(self, source: Source) -> list[ExtractedIdea]:
         if source.mime_type != "application/pdf":
             raise ValueError("Gemini extraction requires a PDF source.")
-        return await asyncio.to_thread(self._extract_sync, source)
+        ideas, _report = await self.extract_with_report(source)
+        return ideas
 
     def _extract_sync(self, source: Source) -> list[ExtractedIdea]:
         if not Path(source.storage_path).is_file():
@@ -780,4 +799,4 @@ class GeminiExtractor(IExtractor):
         ideas = [ExtractedIdea(i.position, i.title, i.content, i.original_text, i.source_reference, i.kind) for i in parsed.ideas]
         if [idea.position for idea in ideas] != list(range(1, len(ideas) + 1)):
             raise ValueError("Gemini returned invalid material positions.")
-        return self._apply_grounding(source, ideas)
+        return ideas
