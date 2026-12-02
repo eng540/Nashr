@@ -1,3 +1,4 @@
+from typing import Literal
 from uuid import UUID
 from fastapi import APIRouter,Depends,Request,HTTPException
 from fastapi.responses import JSONResponse,HTMLResponse
@@ -86,13 +87,14 @@ class PrivateDraftSend(BaseModel):
     model_config=ConfigDict(extra='forbid')
     confirm_destination:str=Field(min_length=1,max_length=100)
     items:list[PrivateDraftItem]=Field(min_length=1,max_length=10)
+    retry_unsettled:dict[UUID,Literal['ConnectError','ConnectTimeout','ValueError']]=Field(default_factory=dict,max_length=10)
 
 @router.post('/api/connections/telegram/{uid}/send-drafts')
 async def send_drafts_to_private_channel(uid:UUID,payload:PrivateDraftSend,request:Request,session:AsyncSession=Depends(get_session)):
     """Owner-only. Sends DRAFT items to one allow-listed private channel, never changing review state."""
     mutation_owner(request)
     from app.application.private_draft_send import send_drafts
-    try:result=await send_drafts(session,uid,payload.confirm_destination,[(i.id,i.source) for i in payload.items])
+    try:result=await send_drafts(session,uid,payload.confirm_destination,[(i.id,i.source) for i in payload.items],dict(payload.retry_unsettled))
     except LookupError as exc:raise HTTPException(404,str(exc)) from None
     except ValueError as exc:raise HTTPException(409,str(exc)) from None
     return JSONResponse(result,headers=HEADERS)
