@@ -6,6 +6,8 @@ import pytest
 
 from app.application import private_draft_send as pds
 
+REAL_CLAIM = pds._claim
+
 
 def test_split_text_keeps_all_text_and_limits_size():
     text = "\n\n".join(["فقرة " * 300 for _ in range(6)])
@@ -426,3 +428,157 @@ def test_short_caption_with_ampersand_passes_the_real_adapter_escape():
     cap = pds._short_caption(art, "x")
     assert cap == "أ & ب & د"
     assert telegram_html_content(cap, max_visible_characters=1024) == "أ &amp; ب &amp; د"
+
+
+from datetime import datetime, timedelta, timezone
+
+
+def _existing(status, external_ids=None, external_id=None, msg="النتيجة غير محسومة بعد 0 من 1 جزء؛ راجع القناة قبل إعادة المحاولة.", age=timedelta(minutes=30), published_at=None):
+    return SimpleNamespace(id=uuid.uuid4(), status=status, external_ids=external_ids, external_id=external_id, error_message=msg, connection_id=None,
+                           created_at=datetime.now(timezone.utc) - age, published_at=published_at)
+
+
+def _claim_row(existing, allow):
+    row = SimpleNamespace(id=uuid.uuid4(), details={"destination": "-100"})
+    session = FakeSession(existing=existing)
+    return asyncio.run(REAL_CLAIM(session, row, SimpleNamespace(source_knowledge_unit_id=None), uuid.uuid4(), False, "t", allow))
+
+
+def _refused(ex, allow):
+    msg = ex.error_message
+    pub_id, dup = _claim_row(ex, allow)
+    assert pub_id is None and dup["result"] == "DUPLICATE"
+    assert ex.error_message == msg and ex.status == dup["status"]
+
+
+def test_reclaim_allowed_for_old_stuck_row_and_marks_the_time(monkeypatch):
+    monkeypatch.setattr(pds, "allowed_destinations", lambda r: {"-100"})
+    for cls in ("ConnectError", "ConnectTimeout", "ValueError"):
+        ex = _existing("PUBLISHING")
+        pub_id, dup = _claim_row(ex, cls)
+        assert dup is None and pub_id == ex.id and ex.error_message.startswith(pds.RECLAIM_MARK)
+    ex = _existing("PUBLISHING", msg="x [error=ConnectError]")
+    assert _claim_row(ex, "ConnectError")[1] is None
+
+
+def test_reclaim_refused_cases(monkeypatch):
+    monkeypatch.setattr(pds, "allowed_destinations", lambda r: {"-100"})
+    _refused(_existing("PUBLISHING"), False)                       # no flag
+    _refused(_existing("PUBLISHING"), "HTTPStatusError")           # class not allowed
+    _refused(_existing("PUBLISHING"), "ReadTimeout")
+    _refused(_existing("PUBLISHING", age=timedelta(minutes=3)), "ConnectError")   # fresh row
+    _refused(_existing("PUBLISHING", msg="x [error=HTTPStatusError]"), "ConnectError")  # stored class differs
+    _refused(_existing("PUBLISHING", msg="أُرسل 1 من 2 جزء"), "ConnectError")    # legacy row, not 0 parts
+    _refused(_existing("PUBLISHING", msg=None), "ConnectError")
+    for kw in ({"external_ids": ["5"]}, {"external_id": "5"}, {"published_at": datetime.now(timezone.utc)}):
+        _refused(_existing("PUBLISHING", **kw), "ConnectError")
+    _refused(_existing("PUBLISHED", external_ids=["5"], external_id="5"), "ConnectError")
+    _refused(_existing("PUBLISHED"), "ConnectError")
+    _refused(_existing("DRAFT"), "ConnectError")
+
+
+def test_reclaimed_row_just_started_is_not_reclaimed_again(monkeypatch):
+    monkeypatch.setattr(pds, "allowed_destinations", lambda r: {"-100"})
+    ex = _existing("PUBLISHING")
+    assert _claim_row(ex, "ConnectError")[1] is None
+    _refused(ex, "ConnectError")   # now carries a fresh reclaim mark; also created_at is old
+
+
+def test_failed_without_ids_stays_retryable(monkeypatch):
+    monkeypatch.setattr(pds, "allowed_destinations", lambda r: {"-100"})
+    for allow in (False, "ConnectError"):
+        ex = _existing("FAILED", age=timedelta(seconds=1))
+        assert _claim_row(ex, allow)[1] is None
+
+
+def test_retry_ids_must_be_part_of_the_request_and_class_allowed():
+    a, b = uuid.uuid4(), uuid.uuid4()
+    with pytest.raises(ValueError):
+        asyncio.run(pds.send_drafts(SimpleNamespace(), uuid.uuid4(), "-100", [(a, "artifact")], {b: "ConnectError"}))
+    with pytest.raises(ValueError):
+        asyncio.run(pds.send_drafts(SimpleNamespace(), uuid.uuid4(), "-100", [(a, "artifact")], {a: "HTTPStatusError"}))
+
+
+def test_retry_flag_reaches_only_the_listed_item(monkeypatch):
+    a, b = uuid.uuid4(), uuid.uuid4()
+
+    async def fake_guard(session, uid, dest):
+        return ROW, "token"
+
+    seen = {}
+
+    async def fake_send_one(session, row, publisher, item_id, source, destination, allow_reclaim=False):
+        seen[item_id] = allow_reclaim
+        return {"id": str(item_id), "result": "SENT"}
+
+    async def fake_load(session, item_id, source):
+        return _art(), False
+
+    monkeypatch.setattr(pds, "_load", fake_load)
+    monkeypatch.setattr(pds, "_guard", fake_guard)
+    monkeypatch.setattr(pds, "send_one", fake_send_one)
+    monkeypatch.setattr(pds, "SEND_PAUSE_SECONDS", 0)
+    monkeypatch.setattr(pds, "SafePublisher", lambda *a, **k: SimpleNamespace(inner=FakeInner()))
+    out = asyncio.run(pds.send_drafts(FakeSession(), uuid.uuid4(), "-100", [(a, "artifact"), (b, "artifact")], {a: "ConnectError"}))
+    assert seen == {a: "ConnectError", b: False}
+    assert len(out["results"]) == 2
+
+
+def test_naive_created_at_is_treated_as_utc(monkeypatch):
+    monkeypatch.setattr(pds, "allowed_destinations", lambda r: {"-100"})
+    old = _existing("PUBLISHING")
+    old.created_at = old.created_at.replace(tzinfo=None)
+    assert _claim_row(old, "ConnectError")[1] is None
+    fresh = _existing("PUBLISHING", age=timedelta(minutes=2))
+    fresh.created_at = fresh.created_at.replace(tzinfo=None)
+    _refused(fresh, "ConnectError")
+
+
+def test_connect_errors_are_definitive_but_read_timeouts_are_not():
+    import httpx
+    req = httpx.Request("POST", "https://api.telegram.org/x")
+    assert pds._definitive_rejection(httpx.ConnectError("x", request=req)) is True
+    assert pds._definitive_rejection(httpx.ConnectTimeout("x", request=req)) is True
+    assert pds._definitive_rejection(httpx.ReadTimeout("x", request=req)) is False
+    wrapped = RuntimeError("w")
+    wrapped.__cause__ = httpx.ConnectError("x", request=req)
+    assert pds._definitive_rejection(wrapped) is True
+
+
+class ConnectFailInner:
+    def __init__(self, fail_at):
+        self.calls = 0
+        self.fail_at = fail_at
+
+    async def publish(self, **kwargs):
+        import httpx
+        self.calls += 1
+        if self.calls - 1 == self.fail_at:
+            raise RuntimeError("w") from httpx.ConnectError("x", request=httpx.Request("POST", "https://api.telegram.org/x"))
+        return SimpleNamespace(external_id=str(100 + self.calls))
+
+
+def _values(session):
+    return [s.compile().params for s in session.updates if hasattr(s, "compile")]
+
+
+def test_part_one_stored_then_part_two_connect_error_is_not_reclaimable(monkeypatch):
+    _patch(monkeypatch, art=_art(content=("سطر " * 600 + "\n\n") * 3))
+    session = FakeSession()
+    out = asyncio.run(pds.send_one(session, ROW, SimpleNamespace(inner=ConnectFailInner(fail_at=1)), uuid.uuid4(), "artifact"))
+    assert out["result"] == "UNSETTLED" and out["parts_sent"] == 1 and out["error"] == "ConnectError"
+    vals = _values(session)
+    assert any(v.get("external_ids") == ["101"] and v.get("external_id") == "101" for v in vals)   # part 1 id stored as it went
+    last = vals[-1]
+    assert last["status"] == "PUBLISHING" and "[error=ConnectError]" in last["error_message"]
+    # the stored state: ids present -> a retry is refused
+    monkeypatch.setattr(pds, "allowed_destinations", lambda r: {"-100"})
+    ex = _existing("PUBLISHING", external_ids=["101"], external_id="101", msg=last["error_message"])
+    _refused(ex, "ConnectError")
+
+
+def test_first_part_connect_error_is_failed_and_stores_nothing_sent(monkeypatch):
+    _patch(monkeypatch)
+    session = FakeSession()
+    out = asyncio.run(pds.send_one(session, ROW, SimpleNamespace(inner=ConnectFailInner(fail_at=0)), uuid.uuid4(), "artifact"))
+    assert out["result"] == "FAILED" and out["parts_sent"] == 0
