@@ -11,7 +11,9 @@ Nothing here touches plans, schedules, platform copies or other platforms.
 from __future__ import annotations
 
 import asyncio
+import html
 import os
+import re
 from datetime import datetime, timezone
 from uuid import UUID
 
@@ -32,7 +34,7 @@ MAX_ITEMS_PER_CALL = 10
 SEND_PAUSE_SECONDS = 3.2
 PART_PAUSE_SECONDS = 1.5
 TEXT_LIMIT = 3800
-CAPTION_LIMIT = 900
+CAPTION_LIMIT = 1000
 MAX_RETRY_WAIT_SECONDS = 30
 ENV_ALLOWLIST = "NASHR_PRIVATE_DRAFT_CONNECTION_IDS"
 SENDABLE_KINDS = {"TEXT", "IMAGE", "VIDEO", "DOCUMENT"}
@@ -131,8 +133,27 @@ async def _publish(inner, **kwargs):
 def _fallback_caption(art) -> str:
     """Caption for a media item whose own caption is empty: its title and source from metadata, if any."""
     meta = getattr(art, "metadata", None) or {}
-    lines = [str(meta.get(k)).replace("<", " ").replace(">", " ").strip() for k in ("title", "source") if meta.get(k)]
+    lines = [_plain(str(meta.get(k))) for k in ("title", "source") if meta.get(k)]
     return "\n".join(line for line in lines if line)
+
+
+def _plain(value: str) -> str:
+    """Strip tags, unescape entities, drop any angle bracket left (so the adapter treats the result as plain text), collapse spaces."""
+    value = re.sub(r"<[^>]*>", " ", value or "")
+    value = re.sub(r"<[^>]*>", " ", html.unescape(value))
+    value = value.replace("<", " ").replace(">", " ")
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def _short_caption(art, full: str) -> str:
+    """Never empty: Telegram's caption limit is 1024, and the adapter rejects an empty caption.
+    Title from metadata, else the first non-empty line of the text. Cleaned to plain text first, then cut
+    to 200 characters, so a cut cannot land inside a tag or entity. The adapter escapes plain text itself."""
+    meta = getattr(art, "metadata", None) or {}
+    base = _plain(str(meta.get("title") or ""))
+    if not base:
+        base = next((_plain(line) for line in (full or "").splitlines() if _plain(line)), "")
+    return base[:200].strip() or "-"
 
 
 async def _claim(session: AsyncSession, row, art, item_id: UUID, is_post: bool, text_value: str):
@@ -212,9 +233,9 @@ async def send_one(session: AsyncSession, row, publisher: SafePublisher, item_id
     total = 0
     try:
         if media is not None:
-            head = text_value if len(text_value) <= CAPTION_LIMIT else ""
+            head = text_value if len(text_value) <= CAPTION_LIMIT else _short_caption(art, text_value)
             extra = {"media_kind": kind, "media_filename": filename} if kind in MEDIA_KINDS - {"IMAGE", "VIDEO"} else {}
-            parts = [None] + ([] if head else split_text(text_value))
+            parts = [None] + ([] if text_value == head else split_text(text_value))
             total = len(parts)
         else:
             head = ""
