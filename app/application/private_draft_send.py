@@ -14,7 +14,7 @@ import asyncio
 import html
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
 import httpx
@@ -100,7 +100,8 @@ def _definitive_rejection(exc: Exception) -> bool:
     if isinstance(inner, httpx.HTTPStatusError):
         code = inner.response.status_code
         return 400 <= code < 500 and code not in {408, 429}
-    return False
+    # The connection to Telegram was never opened, so no request left this server.
+    return isinstance(inner, (httpx.ConnectError, httpx.ConnectTimeout))
 
 
 def _error_detail(exc: BaseException) -> dict:
@@ -156,16 +157,52 @@ def _short_caption(art, full: str) -> str:
     return base[:200].strip() or "-"
 
 
-async def _claim(session: AsyncSession, row, art, item_id: UUID, is_post: bool, text_value: str):
-    """Atomically create the single record for (item, destination) or report why not."""
+RECLAIM_MARK = "[reclaim_at="
+RECLAIMABLE_ERRORS = ("ConnectError", "ConnectTimeout", "ValueError")
+RECLAIM_MIN_AGE = timedelta(minutes=10)
+
+
+def _stuck_unsent(existing, expected_error) -> bool:
+    """True only for a PUBLISHING row that is old, has no message id, and is known to have failed before any send.
+
+    expected_error is the error class the operator read from the run log for this item. If the row stored its own
+    error class ([error=...]) it must match; rows written before that was stored accept the operator's value, but
+    only for the three classes that mean nothing left the server."""
+    if existing.status != PublicationStatus.PUBLISHING.value or expected_error not in RECLAIMABLE_ERRORS:
+        return False
+    msg = existing.error_message or ""
+    stored = re.search(r"\[error=([A-Za-z]+)\]", msg)
+    if stored and stored.group(1) != expected_error:
+        return False
+    if not stored and "بعد 0 من" not in msg:
+        return False  # legacy rows must at least say that no part had been sent
+    since = existing.created_at
+    mark = re.search(r"\[reclaim_at=([^\]]+)\]", msg)
+    if mark:
+        since = datetime.fromisoformat(mark.group(1))
+    # Assumption about the column: a naive created_at is treated as UTC.
+    if since is not None and since.tzinfo is None:
+        since = since.replace(tzinfo=timezone.utc)
+    if since is None or datetime.now(timezone.utc) - since < RECLAIM_MIN_AGE:
+        return False
+    return True
+
+
+async def _claim(session: AsyncSession, row, art, item_id: UUID, is_post: bool, text_value: str, allow_reclaim: str | bool = False):
+    """Atomically create the single record for (item, destination) or report why not.
+
+    allow_reclaim is the expected error class, set only for ids the caller listed in retry_unsettled. It reclaims a
+    PUBLISHING row only under the conditions in _stuck_unsent. Any other state stays DUPLICATE."""
     destination = row.details["destination"]
     await session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": f"private-draft:{item_id}:{destination}"})
     ref = PublicationModel.post_id == item_id if is_post else PublicationModel.artifact_id == item_id
     existing = (await session.execute(select(PublicationModel).where(ref, PublicationModel.platform == "telegram", PublicationModel.destination.in_(allowed_destinations(row))))).scalars().first()
     if existing is not None:
-        if existing.status == PublicationStatus.FAILED.value and not existing.external_ids:
+        nothing_recorded = not existing.external_ids and not existing.external_id and existing.published_at is None
+        reclaimable = nothing_recorded and (existing.status == PublicationStatus.FAILED.value or (allow_reclaim is not False and _stuck_unsent(existing, allow_reclaim)))
+        if reclaimable:
             existing.status = PublicationStatus.PUBLISHING.value
-            existing.error_message = None
+            existing.error_message = f"{RECLAIM_MARK}{datetime.now(timezone.utc).isoformat()}]"
             existing.connection_id = row.id
             pub_id = existing.id
             await session.commit()
@@ -193,7 +230,7 @@ async def _claim(session: AsyncSession, row, art, item_id: UUID, is_post: bool, 
     return pub_id, None
 
 
-async def send_one(session: AsyncSession, row, publisher: SafePublisher, item_id: UUID, source: str, destination: str | None = None) -> dict:
+async def send_one(session: AsyncSession, row, publisher: SafePublisher, item_id: UUID, source: str, destination: str | None = None, allow_reclaim: str | bool = False) -> dict:
     inner = publisher.inner
     destination = destination or row.details["destination"]
     try:
@@ -223,7 +260,7 @@ async def send_one(session: AsyncSession, row, publisher: SafePublisher, item_id
         elif not text_value:
             return {"id": str(item_id), "result": "SKIPPED", "reason": "نص فارغ"}
         filename = str((art.metadata or {}).get("original_filename") or "")
-        pub_id, dup = await _claim(session, row, art, item_id, is_post, text_value)
+        pub_id, dup = await _claim(session, row, art, item_id, is_post, text_value, allow_reclaim)
         if dup is not None:
             return dup
     except Exception as exc:  # per-item isolation: one bad item never stops the batch
@@ -256,7 +293,7 @@ async def send_one(session: AsyncSession, row, publisher: SafePublisher, item_id
         await session.rollback()
         await session.execute(update(PublicationModel).where(PublicationModel.id == pub_id).values(
             status=PublicationStatus.FAILED.value if definitive else PublicationStatus.PUBLISHING.value,
-            error_message=("رفض Telegram الطلب؛ لم يُرسل شيء." if definitive else f"النتيجة غير محسومة بعد {len(ids)} من {total} جزء؛ راجع القناة قبل إعادة المحاولة.")))
+            error_message=("رفض Telegram الطلب؛ لم يُرسل شيء." if definitive else f"النتيجة غير محسومة بعد {len(ids)} من {total} جزء؛ راجع القناة قبل إعادة المحاولة. [error={_error_detail(exc)['error']}]")))
         await session.commit()
         return {"id": str(item_id), "result": "FAILED" if definitive else "UNSETTLED", "parts_sent": len(ids), "publication_id": str(pub_id), **_error_detail(exc)}
     await session.execute(update(PublicationModel).where(PublicationModel.id == pub_id).values(status=PublicationStatus.PUBLISHED.value, published_at=datetime.now(timezone.utc), error_message=note))
@@ -267,7 +304,12 @@ async def send_one(session: AsyncSession, row, publisher: SafePublisher, item_id
     return out
 
 
-async def send_drafts(session: AsyncSession, uid: UUID, confirm_destination: str, items: list[tuple[UUID, str]]) -> dict:
+async def send_drafts(session: AsyncSession, uid: UUID, confirm_destination: str, items: list[tuple[UUID, str]], retry_unsettled: dict[UUID, str] | None = None) -> dict:
+    retry_unsettled = retry_unsettled or {}
+    if not set(retry_unsettled) <= {i for i, _ in items}:
+        raise ValueError("retry_unsettled يجب أن تكون ضمن المواد المرسلة.")
+    if any(v not in RECLAIMABLE_ERRORS for v in retry_unsettled.values()):
+        raise ValueError("فئة الخطأ غير مسموح بها لإعادة المحاولة.")
     if not 1 <= len(items) <= MAX_ITEMS_PER_CALL:
         raise ValueError(f"الحد الأقصى {MAX_ITEMS_PER_CALL} مواد في الطلب.")
     if len({i for i, _ in items}) != len(items):
@@ -288,6 +330,6 @@ async def send_drafts(session: AsyncSession, uid: UUID, confirm_destination: str
     for index, (item_id, source) in enumerate(items):
         if index:
             await asyncio.sleep(SEND_PAUSE_SECONDS)
-        results.append(await send_one(session, row, publisher, item_id, source, destination))
+        results.append(await send_one(session, row, publisher, item_id, source, destination, retry_unsettled.get(item_id, False)))
     counts = {name.lower(): sum(1 for r in results if r["result"] == name) for name in ("SENT", "SKIPPED", "DUPLICATE", "FAILED", "UNSETTLED")}
     return {"destination": destination, **counts, "results": results}
