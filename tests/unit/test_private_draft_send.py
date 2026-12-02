@@ -297,7 +297,7 @@ def test_fallback_caption_uses_title_and_source():
 def test_fallback_caption_never_carries_markup():
     art = SimpleNamespace(metadata={"title": "a <b>x</b> & y", "source": "<i>"})
     cap = pds._fallback_caption(art)
-    assert "<" not in cap and ">" not in cap and "& y" in cap
+    assert cap == "a x & y"
 
 
 def test_batch_result_counts_skipped(monkeypatch):
@@ -321,3 +321,108 @@ def test_batch_result_counts_skipped(monkeypatch):
     monkeypatch.setattr(pds, "SafePublisher", lambda token, destination: SimpleNamespace(inner=FakeInner()))
     out = asyncio.run(pds.send_drafts(FakeSession(), uuid.uuid4(), "-100", [(i, "artifact") for i in ids]))
     assert (out["sent"], out["skipped"], out["duplicate"], out["failed"], out["unsettled"]) == (1, 1, 1, 0, 0)
+
+
+def test_short_caption_is_never_empty_and_has_no_markup():
+    art = SimpleNamespace(metadata={"title": "عنوان <b>"})
+    assert pds._short_caption(art, "نص طويل") == "عنوان"
+    assert "<" not in pds._short_caption(art, "x") and ">" not in pds._short_caption(art, "x")
+    assert pds._short_caption(SimpleNamespace(metadata={}), "السطر الأول\nباقي") == "السطر الأول"
+    assert pds._short_caption(SimpleNamespace(metadata={}), "  ") == "-"
+    assert len(pds._short_caption(SimpleNamespace(metadata={}), "ا" * 900)) == 200
+
+
+def test_long_caption_media_sends_short_caption_then_text(monkeypatch):
+    long_text = ("جملة طويلة " * 120).strip()
+    assert len(long_text) > pds.CAPTION_LIMIT
+    art = SimpleNamespace(kind=SimpleNamespace(value="VIDEO"), content=None, storage_uri="s3://x", mime_type="video/mp4",
+                          metadata={"title": "عنوان الفيديو", "caption": long_text}, source_knowledge_unit_id=None)
+
+    async def fake_load(session, item_id, source):
+        return art, False
+
+    async def fake_claim(*a, **k):
+        return uuid.uuid4(), None
+
+    class Storage:
+        async def get_bytes(self, uri):
+            return b"vid"
+
+    monkeypatch.setattr(pds, "_load", fake_load)
+    monkeypatch.setattr(pds, "_claim", fake_claim)
+    monkeypatch.setattr(pds, "telegram_publish_text", lambda a: a.metadata["caption"])
+    monkeypatch.setattr(pds, "PART_PAUSE_SECONDS", 0)
+    monkeypatch.setattr(pds.S3ArtifactStorage, "from_environment", staticmethod(lambda: Storage()))
+    inner = FakeInner()
+    out = asyncio.run(pds.send_one(FakeSession(), ROW, SimpleNamespace(inner=inner), uuid.uuid4(), "artifact"))
+    assert out["result"] == "SENT"
+    assert inner.calls[0]["media"] == b"vid" and inner.calls[0]["content"] == "عنوان الفيديو"
+    assert all(c["content"] for c in inner.calls) and len(inner.calls) >= 2
+    assert "".join(c["content"] for c in inner.calls[1:]).replace(" ", "").replace("\n", "") == long_text.replace(" ", "")
+
+
+def test_caption_up_to_1000_stays_in_one_message(monkeypatch):
+    text = "ا" * 990
+    art = SimpleNamespace(kind=SimpleNamespace(value="VIDEO"), content=None, storage_uri="s3://x", mime_type="video/mp4",
+                          metadata={"caption": text}, source_knowledge_unit_id=None)
+
+    async def fake_load(session, item_id, source):
+        return art, False
+
+    async def fake_claim(*a, **k):
+        return uuid.uuid4(), None
+
+    class Storage:
+        async def get_bytes(self, uri):
+            return b"v"
+
+    monkeypatch.setattr(pds, "_load", fake_load)
+    monkeypatch.setattr(pds, "_claim", fake_claim)
+    monkeypatch.setattr(pds, "telegram_publish_text", lambda a: a.metadata["caption"])
+    monkeypatch.setattr(pds.S3ArtifactStorage, "from_environment", staticmethod(lambda: Storage()))
+    inner = FakeInner()
+    out = asyncio.run(pds.send_one(FakeSession(), ROW, SimpleNamespace(inner=inner), uuid.uuid4(), "artifact"))
+    assert out["result"] == "SENT" and len(inner.calls) == 1 and inner.calls[0]["content"] == text
+
+
+def test_short_caption_strips_tags_keeps_words():
+    art = SimpleNamespace(metadata={})
+    assert pds._short_caption(art, "<b>🔥 توصية</b>\nالباقي") == "🔥 توصية"
+    assert pds._short_caption(art, "&lt;b&gt;نص&lt;/b&gt;") == "نص"
+    assert pds._short_caption(art, "\n\n  <i>  أول  </i>  سطر \nثاني") == "أول سطر"
+
+
+def test_short_caption_entity_boundary_and_no_brackets():
+    art = SimpleNamespace(metadata={})
+    for pad in range(194, 206):
+        text = "ا" * pad + "&amp;amp;amp; &lt;i&gt; <b>x</b> tail"
+        cap = pds._short_caption(art, text)
+        assert 0 < len(cap) <= 200 and "<" not in cap and ">" not in cap
+        assert cap == (("ا" * pad) + "&amp;amp; i x tail")[:200].strip()
+
+
+def test_media_with_empty_text_and_no_fallback_is_skipped(monkeypatch):
+    art = SimpleNamespace(kind=SimpleNamespace(value="VIDEO"), content=None, storage_uri="s3://x", mime_type="video/mp4",
+                          metadata={}, source_knowledge_unit_id=None)
+
+    async def fake_load(session, item_id, source):
+        return art, False
+
+    class Storage:
+        async def get_bytes(self, uri):
+            return b"v"
+
+    monkeypatch.setattr(pds, "_load", fake_load)
+    monkeypatch.setattr(pds, "telegram_publish_text", lambda a: "")
+    monkeypatch.setattr(pds.S3ArtifactStorage, "from_environment", staticmethod(lambda: Storage()))
+    inner = FakeInner()
+    out = asyncio.run(pds.send_one(FakeSession(), ROW, SimpleNamespace(inner=inner), uuid.uuid4(), "artifact"))
+    assert out["result"] == "SKIPPED" and inner.calls == []
+
+
+def test_short_caption_with_ampersand_passes_the_real_adapter_escape():
+    from app.adapters.publishing.telegram import telegram_html_content
+    art = SimpleNamespace(metadata={"title": "أ & ب <ج> &amp; د"})
+    cap = pds._short_caption(art, "x")
+    assert cap == "أ & ب & د"
+    assert telegram_html_content(cap, max_visible_characters=1024) == "أ &amp; ب &amp; د"
