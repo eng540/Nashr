@@ -233,3 +233,91 @@ def test_408_and_429_are_not_definitive():
         err = httpx.HTTPStatusError("x", request=req, response=httpx.Response(code, request=req))
         assert pds._definitive_rejection(err) is expect
     assert pds._definitive_rejection(RuntimeError("plain")) is False
+
+
+def _http_err(code, retry_after=None):
+    import httpx
+    req = httpx.Request("POST", "https://api.telegram.org/botSECRET/x")
+    body = {"ok": False, "parameters": {"retry_after": retry_after}} if retry_after is not None else {"ok": False}
+    return httpx.HTTPStatusError("x", request=req, response=httpx.Response(code, json=body, request=req))
+
+
+def test_error_detail_has_class_status_retry_after_and_no_url():
+    d = pds._error_detail(_http_err(429, 7))
+    assert d == {"error": "HTTPStatusError", "http_status": 429, "retry_after": 7}
+    assert "SECRET" not in str(pds._error_detail(_http_err(500)))
+    assert pds._error_detail(ValueError("x")) == {"error": "ValueError"}
+
+
+class RetryInner:
+    def __init__(self, codes):
+        self.codes = list(codes)
+        self.calls = 0
+
+    async def publish(self, **kwargs):
+        self.calls += 1
+        code = self.codes.pop(0)
+        if code:
+            raise _http_err(code, 1)
+        return SimpleNamespace(external_id="9")
+
+
+def test_429_waits_once_then_retries(monkeypatch):
+    slept = []
+
+    async def fake_sleep(s):
+        slept.append(s)
+
+    monkeypatch.setattr(pds.asyncio, "sleep", fake_sleep)
+    inner = RetryInner([429, 0])
+    res = asyncio.run(pds._publish(inner, destination="-1", content="x"))
+    assert res.external_id == "9" and inner.calls == 2 and slept == [2]
+    inner = RetryInner([429, 429])
+    with pytest.raises(Exception):
+        asyncio.run(pds._publish(inner, destination="-1", content="x"))
+    assert inner.calls == 2
+    inner = RetryInner([500])
+    with pytest.raises(Exception):
+        asyncio.run(pds._publish(inner, destination="-1", content="x"))
+    assert inner.calls == 1
+
+
+def test_unsettled_result_carries_error_detail(monkeypatch):
+    _patch(monkeypatch)
+    out = asyncio.run(pds.send_one(FakeSession(), ROW, SimpleNamespace(inner=FakeInner(fail_at=0, status=502)), uuid.uuid4(), "artifact"))
+    assert out["result"] == "UNSETTLED" and out["http_status"] == 502 and out["error"] == "HTTPStatusError"
+
+
+def test_fallback_caption_uses_title_and_source():
+    art = SimpleNamespace(metadata={"title": "عنوان", "source": "المصدر: كذا"})
+    assert pds._fallback_caption(art) == "عنوان\nالمصدر: كذا"
+    assert pds._fallback_caption(SimpleNamespace(metadata={})) == ""
+
+
+def test_fallback_caption_never_carries_markup():
+    art = SimpleNamespace(metadata={"title": "a <b>x</b> & y", "source": "<i>"})
+    cap = pds._fallback_caption(art)
+    assert "<" not in cap and ">" not in cap and "& y" in cap
+
+
+def test_batch_result_counts_skipped(monkeypatch):
+    ids = [uuid.uuid4() for _ in range(3)]
+
+    async def fake_guard(session, uid, dest):
+        return ROW, "token"
+
+    async def fake_load(session, item_id, source):
+        return _art(), False
+
+    outcomes = iter([{"id": "a", "result": "SENT"}, {"id": "b", "result": "SKIPPED", "reason": "x"}, {"id": "c", "result": "DUPLICATE"}])
+
+    async def fake_send_one(*a, **k):
+        return next(outcomes)
+
+    monkeypatch.setattr(pds, "_guard", fake_guard)
+    monkeypatch.setattr(pds, "_load", fake_load)
+    monkeypatch.setattr(pds, "send_one", fake_send_one)
+    monkeypatch.setattr(pds, "SEND_PAUSE_SECONDS", 0)
+    monkeypatch.setattr(pds, "SafePublisher", lambda token, destination: SimpleNamespace(inner=FakeInner()))
+    out = asyncio.run(pds.send_drafts(FakeSession(), uuid.uuid4(), "-100", [(i, "artifact") for i in ids]))
+    assert (out["sent"], out["skipped"], out["duplicate"], out["failed"], out["unsettled"]) == (1, 1, 1, 0, 0)

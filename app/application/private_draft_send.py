@@ -33,6 +33,7 @@ SEND_PAUSE_SECONDS = 3.2
 PART_PAUSE_SECONDS = 1.5
 TEXT_LIMIT = 3800
 CAPTION_LIMIT = 900
+MAX_RETRY_WAIT_SECONDS = 30
 ENV_ALLOWLIST = "NASHR_PRIVATE_DRAFT_CONNECTION_IDS"
 SENDABLE_KINDS = {"TEXT", "IMAGE", "VIDEO", "DOCUMENT"}
 
@@ -100,6 +101,40 @@ def _definitive_rejection(exc: Exception) -> bool:
     return False
 
 
+def _error_detail(exc: BaseException) -> dict:
+    """Class, HTTP status and Telegram retry_after only. Never the URL (it carries the bot token) or the body text."""
+    inner = exc.__cause__ or exc.__context__ or exc
+    out = {"error": type(inner).__name__}
+    if isinstance(inner, httpx.HTTPStatusError):
+        out["http_status"] = inner.response.status_code
+        try:
+            retry = ((inner.response.json() or {}).get("parameters") or {}).get("retry_after")
+            if isinstance(retry, int):
+                out["retry_after"] = retry
+        except Exception:
+            pass
+    return out
+
+
+async def _publish(inner, **kwargs):
+    """One publish call; on Telegram 429 (request refused, nothing sent) wait retry_after once and try again."""
+    try:
+        return await inner.publish(**kwargs)
+    except Exception as exc:
+        detail = _error_detail(exc)
+        if detail.get("http_status") != 429:
+            raise
+        await asyncio.sleep(min(int(detail.get("retry_after") or 5), MAX_RETRY_WAIT_SECONDS) + 1)
+        return await inner.publish(**kwargs)
+
+
+def _fallback_caption(art) -> str:
+    """Caption for a media item whose own caption is empty: its title and source from metadata, if any."""
+    meta = getattr(art, "metadata", None) or {}
+    lines = [str(meta.get(k)).replace("<", " ").replace(">", " ").strip() for k in ("title", "source") if meta.get(k)]
+    return "\n".join(line for line in lines if line)
+
+
 async def _claim(session: AsyncSession, row, art, item_id: UUID, is_post: bool, text_value: str):
     """Atomically create the single record for (item, destination) or report why not."""
     destination = row.details["destination"]
@@ -160,6 +195,10 @@ async def send_one(session: AsyncSession, row, publisher: SafePublisher, item_id
             except (ArtifactStorageError, ValueError):
                 return {"id": str(item_id), "result": "FAILED", "reason": "تعذرت قراءة الملف من التخزين"}
             mime = art.mime_type
+            if not text_value.strip():
+                text_value = _fallback_caption(art)
+                if not text_value:
+                    return {"id": str(item_id), "result": "SKIPPED", "reason": "لا شرح ولا عنوان للوسيط"}
         elif not text_value:
             return {"id": str(item_id), "result": "SKIPPED", "reason": "نص فارغ"}
         filename = str((art.metadata or {}).get("original_filename") or "")
@@ -185,9 +224,9 @@ async def send_one(session: AsyncSession, row, publisher: SafePublisher, item_id
             if index:
                 await asyncio.sleep(PART_PAUSE_SECONDS)
             if chunk is None:
-                res = await inner.publish(destination=destination, content=head, media=media, media_mime_type=mime, **extra)
+                res = await _publish(inner, destination=destination, content=head, media=media, media_mime_type=mime, **extra)
             else:
-                res = await inner.publish(destination=destination, content=chunk)
+                res = await _publish(inner, destination=destination, content=chunk)
             ids.append(res.external_id)
             await session.execute(update(PublicationModel).where(PublicationModel.id == pub_id).values(external_ids=list(ids), external_id=ids[0], error_message=f"أُرسل {len(ids)} من {total} جزء"))
             await session.commit()
@@ -198,7 +237,7 @@ async def send_one(session: AsyncSession, row, publisher: SafePublisher, item_id
             status=PublicationStatus.FAILED.value if definitive else PublicationStatus.PUBLISHING.value,
             error_message=("رفض Telegram الطلب؛ لم يُرسل شيء." if definitive else f"النتيجة غير محسومة بعد {len(ids)} من {total} جزء؛ راجع القناة قبل إعادة المحاولة.")))
         await session.commit()
-        return {"id": str(item_id), "result": "FAILED" if definitive else "UNSETTLED", "parts_sent": len(ids), "publication_id": str(pub_id)}
+        return {"id": str(item_id), "result": "FAILED" if definitive else "UNSETTLED", "parts_sent": len(ids), "publication_id": str(pub_id), **_error_detail(exc)}
     await session.execute(update(PublicationModel).where(PublicationModel.id == pub_id).values(status=PublicationStatus.PUBLISHED.value, published_at=datetime.now(timezone.utc), error_message=note))
     await session.commit()
     out = {"id": str(item_id), "result": "SENT", "message_ids": ids, "publication_id": str(pub_id)}
@@ -229,4 +268,5 @@ async def send_drafts(session: AsyncSession, uid: UUID, confirm_destination: str
         if index:
             await asyncio.sleep(SEND_PAUSE_SECONDS)
         results.append(await send_one(session, row, publisher, item_id, source, destination))
-    return {"destination": destination, "sent": sum(1 for r in results if r["result"] == "SENT"), "results": results}
+    counts = {name.lower(): sum(1 for r in results if r["result"] == name) for name in ("SENT", "SKIPPED", "DUPLICATE", "FAILED", "UNSETTLED")}
+    return {"destination": destination, **counts, "results": results}
