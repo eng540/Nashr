@@ -322,6 +322,7 @@ def test_batch_result_counts_skipped(monkeypatch):
     out = asyncio.run(pds.send_drafts(FakeSession(), uuid.uuid4(), "-100", [(i, "artifact") for i in ids]))
     assert (out["sent"], out["skipped"], out["duplicate"], out["failed"], out["unsettled"]) == (1, 1, 1, 0, 0)
 
+
 def test_short_caption_is_never_empty_and_has_no_markup():
     art = SimpleNamespace(metadata={"title": "عنوان <b>"})
     assert pds._short_caption(art, "نص طويل") == "عنوان"
