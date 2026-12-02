@@ -77,6 +77,26 @@ async def channel_plans(payload:ChannelPlans,request:Request,session:AsyncSessio
         await session.rollback();raise HTTPException(409,str(exc) if isinstance(exc,ValueError) else 'المعاينة غير مكتملة. حدّثها أولاً.') from None
     return JSONResponse({'plans':plans,'activated':False,'sent_messages':0},headers=HEADERS)
 
+class PrivateDraftItem(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    id:UUID
+    source:str=Field(pattern='^(artifact|post)$')
+
+class PrivateDraftSend(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    confirm_destination:str=Field(min_length=1,max_length=100)
+    items:list[PrivateDraftItem]=Field(min_length=1,max_length=10)
+
+@router.post('/api/connections/telegram/{uid}/send-drafts')
+async def send_drafts_to_private_channel(uid:UUID,payload:PrivateDraftSend,request:Request,session:AsyncSession=Depends(get_session)):
+    """Owner-only. Sends DRAFT items to one allow-listed private channel, never changing review state."""
+    mutation_owner(request)
+    from app.application.private_draft_send import send_drafts
+    try:result=await send_drafts(session,uid,payload.confirm_destination,[(i.id,i.source) for i in payload.items])
+    except LookupError as exc:raise HTTPException(404,str(exc)) from None
+    except ValueError as exc:raise HTTPException(409,str(exc)) from None
+    return JSONResponse(result,headers=HEADERS)
+
 @router.get('/api/connections/telegram/{uid}/history')
 async def history(uid:UUID,request:Request,session:AsyncSession=Depends(get_session)):
     owner(request)
