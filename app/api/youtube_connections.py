@@ -21,9 +21,9 @@ async def status(request:Request,session:AsyncSession=Depends(get_session)):
     return JSONResponse(await service.status(session,token,request.cookies.get(service.COOKIE)),headers=HEADERS)
 
 @router.post('/start')
-async def start(request:Request,session:AsyncSession=Depends(get_session)):
+async def start(request:Request,upload:bool=False,session:AsyncSession=Depends(get_session)):
     token=mutation_owner(request)
-    try:url,browser=await service.begin(session,token)
+    try:url,browser=await service.begin(session,token,upload=upload)
     except ValueError as exc:raise HTTPException(409,str(exc)) from None
     response=JSONResponse({'authorization_url':url},headers=HEADERS)
     response.set_cookie(service.COOKIE,browser,max_age=600,secure=True,httponly=True,samesite='lax',path=service.BASE)

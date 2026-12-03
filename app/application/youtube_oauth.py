@@ -72,16 +72,16 @@ async def status(s, owner, browser):
         if f:
             pending = {'accounts': f.accounts, 'expires_at': f.expires_at.isoformat()}
     return dict(configured=not c['missing'], connection=payload(r, c), pending=pending,
-                missing_configuration=c['missing'], scope=login.SCOPE, execution_authorized=False, source=SOURCE)
+                missing_configuration=c['missing'], scope=' '.join(sorted(r.scopes)) if r and r.scopes else login.SCOPE, execution_authorized=False, source=SOURCE)
 
-async def begin(s, owner):
+async def begin(s, owner, upload=False):
     c = await configuration(s, True)
     state, browser = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     await lock(s)
     await s.execute(delete(Flow).where((Flow.session_hash == digest(owner)) | (Flow.expires_at <= now())))
     s.add(Flow(id=digest(state), session_hash=digest(owner), browser_hash=digest(browser), config_hash=c['fingerprint'], expires_at=now() + timedelta(minutes=10), consumed=False, accounts=[]))
     await s.commit()
-    return 'https://accounts.google.com/o/oauth2/v2/auth?' + urlencode(dict(client_id=c['client_id'], response_type='code', scope=login.SCOPE, redirect_uri=c['redirect_uri'], state=state, access_type='offline', prompt='consent select_account', include_granted_scopes='false')), browser
+    return 'https://accounts.google.com/o/oauth2/v2/auth?' + urlencode(dict(client_id=c['client_id'], response_type='code', scope=' '.join([login.SCOPE, login.UPLOAD_SCOPE] if upload else [login.SCOPE]), redirect_uri=c['redirect_uri'], state=state, access_type='offline', prompt='consent select_account', include_granted_scopes='false')), browser
 
 def stamp(t, previous=None, testing=False):
     previous = previous or {}
@@ -145,7 +145,7 @@ async def select_account(s, owner, browser, channel_id):
         s.add(r)
     r.channel_id, r.title = channel_id, found[0]['title']
     r.token_ciphertext, r.config_hash = f.token_ciphertext, c['fingerprint']
-    r.scopes = [login.SCOPE]
+    r.scopes = sorted(t['scope'].split())
     r.token_expires_at = datetime.fromisoformat(t['access_expires_at'])
     r.connected_at = r.last_check_at = now()
     r.last_check_ok = r.enabled = True
@@ -156,7 +156,7 @@ async def renewed(t, c):
     if t.get('refresh_expires_at') and datetime.fromisoformat(t['refresh_expires_at']) <= now():
         raise ValueError('Refresh expired')
     async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
-        return stamp(await login.refresh(client, c, t['refresh_token']), t, testing=c['oauth_status'] == 'TESTING')
+        return stamp(await login.refresh(client, c, t['refresh_token'], allow_upload=login.UPLOAD_SCOPE in t.get('scope', '')), t, testing=c['oauth_status'] == 'TESTING')
 
 async def verify(s):
     await lock(s)

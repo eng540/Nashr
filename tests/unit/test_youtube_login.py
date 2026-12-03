@@ -32,3 +32,14 @@ async def test_readonly_exchange_and_complete_channels():
 async def test_incomplete_or_ambiguous_identity_rejected(body):
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r:httpx.Response(200,json=body))) as c:
         with pytest.raises(ValueError):await login.channels(c,'token')
+
+
+def test_upload_scope_only_when_requested_and_exact():
+    both=login.SCOPE+' '+login.UPLOAD_SCOPE
+    assert set(login.tokens({**token(),'scope':both},allow_upload=True)['scope'].split())=={login.SCOPE,login.UPLOAD_SCOPE}
+    assert set(login.tokens({**token(),'scope':both},allow_upload=None)['scope'].split())=={login.SCOPE,login.UPLOAD_SCOPE}
+    assert login.tokens(token(),allow_upload=None)['scope']==login.SCOPE
+    for kw in [{},{'allow_upload':False}]:
+        with pytest.raises(ValueError):login.tokens({**token(),'scope':both},**kw)
+    with pytest.raises(ValueError):login.tokens({**token(),'scope':login.SCOPE},allow_upload=True)
+    with pytest.raises(ValueError):login.tokens({**token(),'scope':login.UPLOAD_SCOPE},allow_upload=None)

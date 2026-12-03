@@ -1,17 +1,22 @@
-"""Read-only Google OAuth edge. No upload scope or content endpoints."""
+"""Google OAuth edge. Read-only by default; the upload scope is accepted only when a caller explicitly asks for it. No content endpoints."""
 import httpx
 from app.adapters.publishing.youtube import CHANNEL
 
 SCOPE = 'https://www.googleapis.com/auth/youtube.readonly'
+UPLOAD_SCOPE = 'https://www.googleapis.com/auth/youtube.upload'
 TOKEN = 'https://oauth2.googleapis.com/token'
 
 class YouTubeLoginError(ValueError):
     pass
 
-def tokens(body, *, previous_refresh=None):
+def tokens(body, *, previous_refresh=None, allow_upload=False):
     if not isinstance(body, dict) or body.get('error') or body.get('token_type', '').lower() != 'bearer':
         raise YouTubeLoginError('YOUTUBE_TOKEN_INVALID')
-    if set(str(body.get('scope', SCOPE if previous_refresh else '')).split()) != {SCOPE}:
+    got = set(str(body.get('scope', '' if allow_upload is None else ' '.join(sorted({SCOPE, UPLOAD_SCOPE} if allow_upload else {SCOPE})) if previous_refresh else '')).split())
+    if allow_upload is None:
+        allow_upload = UPLOAD_SCOPE in got
+    want = {SCOPE, UPLOAD_SCOPE} if allow_upload else {SCOPE}
+    if got != want:
         raise YouTubeLoginError('YOUTUBE_SCOPE_MISMATCH')
     access = body.get('access_token')
     refresh = body.get('refresh_token', previous_refresh)
@@ -23,22 +28,22 @@ def tokens(body, *, previous_refresh=None):
     if expiry is not None and (type(expiry) is not int or not 0 < expiry <= 366 * 86400):
         raise YouTubeLoginError('YOUTUBE_REFRESH_EXPIRY')
     return dict(access_token=access, refresh_token=refresh, expires_in=body['expires_in'],
-                refresh_expires_in=expiry, scope=SCOPE, token_type='Bearer')
+                refresh_expires_in=expiry, scope=' '.join(sorted(want)), token_type='Bearer')
 
-async def token_request(client, config, values, *, previous_refresh=None):
+async def token_request(client, config, values, *, previous_refresh=None, allow_upload=False):
     try:
         r = await client.post(TOKEN, data={**values, 'client_id': config['client_id'], 'client_secret': config['client_secret']})
         if r.status_code != 200:
             raise ValueError()
-        return tokens(r.json(), previous_refresh=previous_refresh)
+        return tokens(r.json(), previous_refresh=previous_refresh, allow_upload=allow_upload)
     except (httpx.HTTPError, ValueError, TypeError, AttributeError):
         raise YouTubeLoginError('YOUTUBE_RECONNECT_REQUIRED') from None
 
-async def exchange(client, config, code):
-    return await token_request(client, config, dict(grant_type='authorization_code', code=code, redirect_uri=config['redirect_uri']))
+async def exchange(client, config, code, *, allow_upload=None):
+    return await token_request(client, config, dict(grant_type='authorization_code', code=code, redirect_uri=config['redirect_uri']), allow_upload=allow_upload)
 
-async def refresh(client, config, refresh_token):
-    return await token_request(client, config, dict(grant_type='refresh_token', refresh_token=refresh_token), previous_refresh=refresh_token)
+async def refresh(client, config, refresh_token, *, allow_upload=False):
+    return await token_request(client, config, dict(grant_type='refresh_token', refresh_token=refresh_token), previous_refresh=refresh_token, allow_upload=allow_upload)
 
 async def channels(client, access_token):
     """Complete bounded enumeration, never accept a partial page as identity proof."""
