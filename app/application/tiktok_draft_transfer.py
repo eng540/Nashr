@@ -6,7 +6,7 @@ No DB state is written, so a repeat call is a new transfer; the route needs the 
 copy version the owner reviewed, which pins the content.
 """
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 import httpx
 from cryptography.fernet import InvalidToken
 from app.adapters.publishing import tiktok_draft_upload as up
@@ -25,9 +25,22 @@ async def credentials(session):
         raise ValueError('أعد ربط TikTok للمسودات.')
     try:
         t = json.loads(key().decrypt(r.token_ciphertext.encode()))
-        if 'video.upload' not in r.scopes or t['open_id'] != r.open_id or datetime.fromisoformat(t['access_expires_at']) <= oauth.now():
+        if 'video.upload' not in r.scopes or t['open_id'] != r.open_id:
             raise ValueError()
-    except (InvalidToken, ValueError, TypeError, KeyError):
+        if datetime.fromisoformat(t['access_expires_at']) <= oauth.now():
+            # Only the owner's own saved refresh token, only while it is valid. Rotated pair is saved before use.
+            if datetime.fromisoformat(t['refresh_expires_at']) <= oauth.now():
+                raise ValueError()
+            async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
+                new = await oauth.login.refresh(client, c, t['refresh_token'])
+            if new['open_id'] != r.open_id:
+                raise ValueError()
+            t = {**new, 'access_expires_at': (oauth.now() + timedelta(seconds=new['expires_in'])).isoformat(),
+                 'refresh_expires_at': (oauth.now() + timedelta(seconds=new['refresh_expires_in'])).isoformat()}
+            r.token_ciphertext = key().encrypt(json.dumps(t).encode()).decode()
+            r.token_expires_at = datetime.fromisoformat(t['access_expires_at'])
+            await session.commit()
+    except (InvalidToken, ValueError, TypeError, KeyError, oauth.login.TikTokLoginError):
         raise ValueError('انتهى رمز TikTok أو لا إذن رفع. أعد الربط.') from None
     return t['access_token']
 
