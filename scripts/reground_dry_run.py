@@ -54,6 +54,16 @@ def summarize(actions, samples: int) -> dict:
     }
 
 
+def load_items_file(path: str) -> list[dict]:
+    """Offline mode: items from a local snapshot (bare list or {"items": [...]})."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if isinstance(data, dict):
+        data = data.get("items") or data.get("artifacts") or []
+    if not isinstance(data, list):
+        raise SystemExit(f"FAIL {path}: expected a list or an object with items/artifacts")
+    return [i for i in data if isinstance(i, dict)]
+
+
 def _get_json(url: str, cookie: str, timeout: float) -> dict:
     req = urllib.request.Request(url, method="GET", headers={"Accept": "application/json", "Cookie": cookie})
     try:
@@ -68,33 +78,43 @@ def _get_json(url: str, cookie: str, timeout: float) -> dict:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) < 4 or not argv[1].startswith(("http://", "https://")) or argv[2] != "--session-cookie-file":
+    if len(argv) < 2 or not argv[1].startswith(("http://", "https://")) and "--items-file" not in argv:
         print("usage: reground_dry_run.py BASE_URL --session-cookie-file PATH [--sources-file PATH] "
-              "[--max-items N] [--samples N] [--review-status S]", file=sys.stderr)
+              "[--max-items N] [--samples N] [--review-status S]\n"
+              "   or: reground_dry_run.py offline --items-file PATH [--sources-file PATH] [--max-items N] [--samples N]",
+              file=sys.stderr)
         return 2
     base = argv[1].rstrip("/")
-    cookie = Path(argv[3]).read_text(encoding="utf-8").strip()  # never printed
-    opts = dict(zip(argv[4::2], argv[5::2]))
+    opts = dict(zip(argv[2::2], argv[3::2]))
+    offline = "--items-file" in opts
+    if not offline and "--session-cookie-file" not in opts:
+        print("live mode needs --session-cookie-file PATH (or use: offline --items-file PATH)", file=sys.stderr)
+        return 2
+    cookie = Path(opts["--session-cookie-file"]).read_text(encoding="utf-8").strip() if not offline else ""  # never printed
     sources = json.loads(Path(opts["--sources-file"]).read_text(encoding="utf-8")) if "--sources-file" in opts else {}
     max_items = int(opts.get("--max-items", "500"))
     samples = int(opts.get("--samples", "5"))
     review_status = opts.get("--review-status", "DRAFT")
 
-    views = []
-    offset = 0
-    while len(views) < max_items:
-        page = _get_json(f"{base}/api/artifacts/library?review_status={review_status}"
-                         f"&limit={PAGE_SIZE}&offset={offset}&include_items=true", cookie, 30.0)
-        items = page.get("items") or []
-        views.extend(to_view(i) for i in items)
-        total = int(page.get("total") or 0)
-        offset += len(items)
-        if not items or offset >= total:
-            break
-    views = views[:max_items]
+    if offline:
+        views = [to_view(i) for i in load_items_file(opts["--items-file"])][:max_items]
+    else:
+        views = []
+        offset = 0
+        while len(views) < max_items:
+            page = _get_json(f"{base}/api/artifacts/library?review_status={review_status}"
+                             f"&limit={PAGE_SIZE}&offset={offset}&include_items=true", cookie, 30.0)
+            items = page.get("items") or []
+            views.extend(to_view(i) for i in items)
+            total = int(page.get("total") or 0)
+            offset += len(items)
+            if not items or offset >= total:
+                break
+        views = views[:max_items]
     checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     actions = plan_regrounding(views, sources, checked_at=checked_at)
-    report = {"checked_at": checked_at, "review_status": review_status,
+    report = {"checked_at": checked_at, "mode": "offline" if offline else "live",
+              "review_status": None if offline else review_status,
               "sources": sorted(sources), **summarize(actions, samples)}
     json.dump(report, sys.stdout, ensure_ascii=False, indent=2)
     sys.stdout.write("\n")

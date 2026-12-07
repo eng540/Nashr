@@ -51,3 +51,12 @@ def test_summarize_respects_sample_cap():
     actions = dry_run.plan_regrounding(views, {}, checked_at="t")
     report = dry_run.summarize(actions, samples=3)
     assert len(report["samples"]) == 3
+
+
+def test_load_items_file_list_and_wrapped(tmp_path):
+    bare = tmp_path / "bare.json"
+    bare.write_text('[{"id": "a", "content": "x", "review_status": "DRAFT"}]', encoding="utf-8")
+    assert len(dry_run.load_items_file(str(bare))) == 1
+    wrapped = tmp_path / "wrapped.json"
+    wrapped.write_text('{"items": [{"id": "b"}, {"id": "c"}]}', encoding="utf-8")
+    assert [i["id"] for i in dry_run.load_items_file(str(wrapped))] == ["b", "c"]
