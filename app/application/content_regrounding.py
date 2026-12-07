@@ -97,7 +97,9 @@ def plan_regrounding(
             actions.append(PlannedAction(art.id, REPORT_ONLY, payload, art.updated_at))
             continue
         stored = (art.metadata or {}).get("grounding")
-        if payload["verdict"] == "no_claims" and stored is None:
+        # No claim candidates and nothing stored before: nothing to say, skip.
+        # (With no usable sources the payload verdict is unchecked, so decide on claims, not the verdict.)
+        if not payload["claims"] and stored is None:
             actions.append(PlannedAction(art.id, SKIP_NO_CLAIMS, None, art.updated_at))
             continue
         if _same_payload(stored, payload):
