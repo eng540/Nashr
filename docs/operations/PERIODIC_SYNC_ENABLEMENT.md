@@ -16,6 +16,10 @@ Code: `app/application/source_scheduler.py`, `app/application/source_sync_db.py`
 - Gemini free tier is rate limited (observed 429 and 503), so extraction of synced items must be queued, not inline.
 
 ## Enablement plan (needs the user's go)
+0. Prerequisite: the content re-grounding write gates in
+   `docs/design/content-regrounding-sync-ux.md` are merged and green: an empty
+   or failed source registry commits nothing, and loss of sources preserves
+   stored verdicts. No sync feeding re-grounding without them.
 1. Pick a conservative interval (6 hours) and register 1 to 3 RSS sources the user names.
 2. Set `NASHR_SOURCE_SCHEDULER=1` on the Railway service (redeploy). Rollback: unset it.
 3. Measure after 24 hours: runs, new items per run, failure count and backoff per source, duplicate rate (must be 0), time per tick.

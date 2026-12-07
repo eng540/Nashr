@@ -1,9 +1,13 @@
 """Unit tests for app/application/content_regrounding.py. DB-free, no I/O."""
 
 
+from unittest.mock import patch
+
 from app.application.content_regrounding import (
     REPORT_ONLY,
     SKIP_NO_CLAIMS,
+    SKIP_NO_SOURCES,
+    SKIP_PRESERVE,
     SKIP_UNCHANGED,
     WRITE,
     ArtifactView,
@@ -91,3 +95,53 @@ def test_report_actions_are_the_plan():
     actions = plan_regrounding([art(1)], {"sbc": SOURCE}, checked_at="t")
     report = execute_regrounding(actions, lambda i, *, expected_updated_at, payload: True)
     assert report.total == 1 and len(report.actions) == 1 and report.actions[0].action == WRITE
+
+
+GROUNDED_STORED = {"grounding": {"checker_version": "content-regrounding-v1", "checked_at": "t0",
+                                 "verdict": "grounded", "counts": {"grounded": 1},
+                                 "claims": [{"claim": CLAIM, "verdict": "grounded", "match_tier": "exact",
+                                             "source_registration_id": "sbc", "reason": ""}]}}
+
+
+def test_gate_empty_registry_plans_zero_writes():
+    actions = plan_regrounding([art(1), art(2), art(3, content="بلا أرقام أو بنود هنا")], {}, checked_at="t")
+    assert all(a.action == SKIP_NO_SOURCES for a in actions)
+    assert not any(a.action == WRITE for a in actions)
+
+
+def test_gate_failed_registry_plans_zero_writes():
+    failed = {"sbc": "   ", "laiha": ""}
+    actions = plan_regrounding([art(1)], failed, checked_at="t")
+    assert [a.action for a in actions] == [SKIP_NO_SOURCES]
+
+
+def test_gate_empty_registry_commits_nothing_through_execute():
+    actions = plan_regrounding([art(1), art(2)], {}, checked_at="t")
+
+    def forbidden_writer(i, *, expected_updated_at, payload):
+        raise AssertionError("writer must never be called")
+
+    report = execute_regrounding(actions, forbidden_writer)
+    assert report.written == 0 and report.skipped_no_sources == 2 and report.stopped_at is None
+
+
+def test_gate_loss_of_sources_preserves_stored_verdict():
+    stored_item = art(1, metadata=dict(GROUNDED_STORED))
+    actions = plan_regrounding([stored_item], {}, checked_at="t")
+    assert [a.action for a in actions] == [SKIP_NO_SOURCES]  # stored grounded verdict untouched
+
+
+def test_gate_unchecked_never_overwrites_stored():
+    # defensive: if a future checker emits unchecked despite usable sources, stored evidence wins
+    unchecked_payload = {"checker_version": "v2", "checked_at": "t", "verdict": "unchecked",
+                         "counts": {}, "claims": [{"claim": CLAIM, "verdict": "unchecked"}]}
+    with patch("app.application.content_regrounding.artifact_grounding_payload", return_value=unchecked_payload):
+        [a] = plan_regrounding([art(1, metadata=dict(GROUNDED_STORED))], {"sbc": SOURCE}, checked_at="t")
+    assert a.action == SKIP_PRESERVE
+
+
+def test_boundary_real_recheck_may_downgrade_with_sources():
+    # with usable sources present, a claim that no longer matches IS written as ungrounded
+    stored_item = art(1, content="يجب أن يكون عرض المدخل ٩ أمتار كاملة", metadata=dict(GROUNDED_STORED))
+    [a] = plan_regrounding([stored_item], {"sbc": SOURCE}, checked_at="t")
+    assert a.action == WRITE and a.payload["verdict"] == "ungrounded"

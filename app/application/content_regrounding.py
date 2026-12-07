@@ -22,11 +22,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
 
-from app.domain.content_regrounding import artifact_grounding_payload
+from app.domain.content_regrounding import UNCHECKED, artifact_grounding_payload
+from app.domain.claim_grounding import normalize
 
 WRITE = "write"
 SKIP_UNCHANGED = "skip_unchanged"
 SKIP_NO_CLAIMS = "skip_no_claims"
+SKIP_NO_SOURCES = "skip_no_sources"
+SKIP_PRESERVE = "skip_preserve_stored"
 REPORT_ONLY = "report_only"
 
 
@@ -62,6 +65,8 @@ class RegroundingReport:
     written: int = 0
     skipped_unchanged: int = 0
     skipped_no_claims: int = 0
+    skipped_no_sources: int = 0
+    skipped_preserve: int = 0
     report_only: int = 0
     stopped_at: Any = None
     error: str = ""
@@ -89,7 +94,15 @@ def plan_regrounding(
     *,
     checked_at: str,
 ) -> list[PlannedAction]:
-    """Decide per artifact what a run would do, without writing anything."""
+    """Decide per artifact what a run would do, without writing anything.
+
+    Write gates, proved by tests before any live apply or periodic sync:
+    1. Empty or failed source registry commits nothing: when no source text is
+       usable, every DRAFT item is SKIP_NO_SOURCES and no write is planned.
+    2. Loss of sources preserves prior evidence: a stored verdict is never
+       replaced by UNCHECKED (a non-result); it becomes SKIP_PRESERVE instead.
+    """
+    usable_sources = any(normalize(t) for t in sources.values())
     actions: list[PlannedAction] = []
     for art in artifacts:
         payload = artifact_grounding_payload(art.content or "", sources, checked_at=checked_at)
@@ -97,10 +110,17 @@ def plan_regrounding(
             actions.append(PlannedAction(art.id, REPORT_ONLY, payload, art.updated_at))
             continue
         stored = (art.metadata or {}).get("grounding")
+        if not usable_sources:
+            # Registry empty or every fetch failed: commit nothing. Stored
+            # evidence stays as it is; nothing is written, nothing downgraded.
+            actions.append(PlannedAction(art.id, SKIP_NO_SOURCES, payload, art.updated_at))
+            continue
         # No claim candidates and nothing stored before: nothing to say, skip.
-        # (With no usable sources the payload verdict is unchecked, so decide on claims, not the verdict.)
         if not payload["claims"] and stored is None:
             actions.append(PlannedAction(art.id, SKIP_NO_CLAIMS, None, art.updated_at))
+            continue
+        if payload["verdict"] == UNCHECKED and stored is not None:
+            actions.append(PlannedAction(art.id, SKIP_PRESERVE, None, art.updated_at))
             continue
         if _same_payload(stored, payload):
             actions.append(PlannedAction(art.id, SKIP_UNCHANGED, None, art.updated_at))
@@ -110,8 +130,12 @@ def plan_regrounding(
 
 
 def execute_regrounding(actions: list[PlannedAction], writer: GroundingWriter) -> RegroundingReport:
-    """Run a plan fail-closed: first writer False or exception stops the batch."""
-    written = unchanged = no_claims = report_only = 0
+    """Run a plan fail-closed: first writer False or exception stops the batch.
+
+    Skip actions never reach the writer, so a plan that is all skips (for
+    example an empty source registry) commits nothing by construction.
+    """
+    written = unchanged = no_claims = no_sources = preserve = report_only = 0
     for action in actions:
         if action.action == SKIP_UNCHANGED:
             unchanged += 1
@@ -119,17 +143,23 @@ def execute_regrounding(actions: list[PlannedAction], writer: GroundingWriter) -
         if action.action == SKIP_NO_CLAIMS:
             no_claims += 1
             continue
+        if action.action == SKIP_NO_SOURCES:
+            no_sources += 1
+            continue
+        if action.action == SKIP_PRESERVE:
+            preserve += 1
+            continue
         if action.action == REPORT_ONLY:
             report_only += 1
             continue
         try:
             ok = writer(action.artifact_id, expected_updated_at=action.expected_updated_at, payload=action.payload)
         except Exception as exc:  # fail-closed: record and stop, never retry blindly
-            return RegroundingReport(len(actions), written, unchanged, no_claims, report_only,
+            return RegroundingReport(len(actions), written, unchanged, no_claims, no_sources, preserve, report_only,
                                      action.artifact_id, f"{type(exc).__name__}: {exc}", tuple(actions))
         if not ok:
-            return RegroundingReport(len(actions), written, unchanged, no_claims, report_only,
+            return RegroundingReport(len(actions), written, unchanged, no_claims, no_sources, preserve, report_only,
                                      action.artifact_id, "writer_conflict_or_mismatch", tuple(actions))
         written += 1
-    return RegroundingReport(len(actions), written, unchanged, no_claims, report_only,
+    return RegroundingReport(len(actions), written, unchanged, no_claims, no_sources, preserve, report_only,
                              None, "", tuple(actions))

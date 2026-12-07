@@ -39,9 +39,9 @@ def test_summarize_counts_actions_and_verdicts():
     actions = dry_run.plan_regrounding(views, {}, checked_at="t")
     report = dry_run.summarize(actions, samples=5)
     assert report["items"] == 2
-    # no sources: the claim item plans a write with verdict unchecked; the prose item skips
-    assert report["by_action"] == {"write": 1, "skip_no_claims": 1}
-    assert report["by_verdict"] == {"unchecked": 1}
+    # no sources: the write gate denies everything; verdicts stay visible for the report
+    assert report["by_action"] == {"skip_no_sources": 2}
+    assert report["by_verdict"] == {"unchecked": 2}  # both payloads say unchecked when the registry is empty
     assert report["samples"][0]["artifact_id"] == ITEM["id"]
     assert report["samples"][0]["verdict"] == "unchecked"
 

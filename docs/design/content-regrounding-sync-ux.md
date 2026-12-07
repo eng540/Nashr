@@ -64,6 +64,24 @@ Limits, honestly:
   the needs-source signal the review queue shows. No source is ever invented
   to fill the gap.
 
+## Write gates (proved before any live apply or sync)
+
+Two gates in `plan_regrounding` (`app/application/content_regrounding.py`) are
+prerequisites for any live write run or periodic sync enablement. Both are
+covered by unit tests and re-proved on the 2026-12-02 bank snapshot (613 DRAFT
+items, sha256 866064a5...a85ea08):
+
+1. Empty or failed source registry commits nothing. When no source text is
+   usable, every DRAFT item plans `skip_no_sources` and the writer is never
+   called. Snapshot proof: the same bank that planned 596 draft writes with
+   zero sources before the gate now plans 613 skips, 0 writes.
+2. Loss of sources preserves prior evidence. A stored verdict is never
+   replaced by `unchecked` (a non-result): with sources lost after a sourced
+   run, all 613 items plan `skip_no_sources` / `skip_preserve_stored`, stored
+   verdicts untouched; with sources back, the run is idempotent (596
+   `skip_unchanged`). With usable sources present, a real re-check may still
+   write a downgrade to `ungrounded`; that is new evidence, not a gate breach.
+
 ## 2. Periodic sync connection design
 
 `docs/operations/PERIODIC_SYNC_ENABLEMENT.md` describes the scheduler
@@ -77,6 +95,9 @@ Prereqs at enablement time, all owner-gated:
   publication pages or RSS feeds he points to).
 - The live DB alembic revision is re-read first (it read 0089 on 2026-11-30;
   whether 0090/0091 have since run must be confirmed, not assumed).
+- The write gates in `docs/design/content-regrounding-sync-ux.md` ("Write
+  gates") are in place and their tests pass: an empty or failed registry must
+  commit nothing, and loss of sources must preserve stored evidence.
 - `NASHR_SOURCE_SCHEDULER=1` on the Railway service is a production config
   change and waits for the owner's word. Rollback: unset it.
 
