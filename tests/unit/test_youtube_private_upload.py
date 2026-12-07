@@ -52,3 +52,33 @@ async def test_advance_refuses_in_flight_or_finished_states(monkeypatch, state):
     monkeypatch.setattr(s, 'media', med)
     with pytest.raises(ValueError):
         await s.advance(None, 'j')
+
+
+@pytest.mark.asyncio
+async def test_public_job_needs_explicit_public_confirmation(monkeypatch):
+    job = NS(id='j', artifact_id='a', state='DRAFT', metadata_snapshot={'privacy': 'public'})
+    async def locked(session, jid): return job
+    monkeypatch.setattr(s.core, 'locked', locked)
+    with pytest.raises(ValueError):
+        await s.advance(None, 'j')
+    with pytest.raises(ValueError):
+        await s.advance(None, 'j', public_confirmed=False)
+
+@pytest.mark.asyncio
+async def test_unknown_privacy_is_refused(monkeypatch):
+    job = NS(id='j', artifact_id='a', state='DRAFT', metadata_snapshot={'privacy': 'scheduled'})
+    async def locked(session, jid): return job
+    monkeypatch.setattr(s.core, 'locked', locked)
+    with pytest.raises(ValueError):
+        await s.advance(None, 'j', public_confirmed=True)
+
+@pytest.mark.asyncio
+async def test_prepare_rejects_bad_privacy():
+    with pytest.raises(ValueError):
+        await s.prepare(None, 'a', category_id='22', made_for_kids=False, contains_synthetic_media=False, privacy='friends')
+
+def test_prepare_payload_defaults_private_and_public_needs_flag():
+    from app.api import youtube_uploads as r
+    p = r.Prepare(artifact_id='00000000-0000-0000-0000-000000000001', category_id='22', made_for_kids=False,
+                  contains_synthetic_media=False, confirm_private_upload=True)
+    assert p.privacy == 'private' and p.confirm_public_upload is False
