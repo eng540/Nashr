@@ -16,7 +16,7 @@ def client(monkeypatch, owner=True, err=None):
         calls.append(('prepare', kw))
         if err: raise ValueError(err)
         return {'state': 'DRAFT'}
-    async def adv(session, jid):
+    async def adv(session, jid, **kw):
         calls.append(('advance', str(jid)))
         if err: raise ValueError(err)
         return {'state': 'SESSION_READY'}
@@ -44,17 +44,20 @@ def test_owner_and_explicit_confirmation_required_everywhere(monkeypatch):
     assert c.post(f'/api/connections/youtube/uploads/{J}/advance', json={}).status_code == 422
     assert not calls
 
-def test_no_privacy_or_publish_field_is_accepted(monkeypatch):
+def test_scheduling_and_unknown_privacy_are_rejected_and_public_needs_confirmation(monkeypatch):
     c, calls = client(monkeypatch)
-    for extra in [{'privacy': 'public'}, {'publish_at': '2027-01-01T00:00:00Z'}, {'privacy_status': 'unlisted'}]:
+    for extra in [{'publish_at': '2027-01-01T00:00:00Z'}, {'privacy_status': 'unlisted'}, {'privacy': 'friends'}]:
         assert c.post('/api/connections/youtube/uploads/prepare', json={**P, **extra}).status_code == 422
+    assert c.post('/api/connections/youtube/uploads/prepare', json={**P, 'privacy': 'public'}).status_code == 409
     assert not calls
+    assert c.post('/api/connections/youtube/uploads/prepare', json={**P, 'privacy': 'public', 'confirm_public_upload': True}).status_code == 200
+    assert calls[0][1]['privacy'] == 'public'
 
 def test_confirmed_steps_reach_service_and_errors_are_409(monkeypatch):
     c, calls = client(monkeypatch)
     assert c.post('/api/connections/youtube/uploads/prepare', json=P).status_code == 200
     assert c.post(f'/api/connections/youtube/uploads/{J}/advance', json={'confirm_private_upload': True}).status_code == 200
-    assert [x[0] for x in calls] == ['prepare', 'advance'] and 'privacy' not in calls[0][1]
+    assert [x[0] for x in calls] == ['prepare', 'advance'] and calls[0][1]['privacy'] == 'private'
     c, _ = client(monkeypatch, err='x')
     assert c.post('/api/connections/youtube/uploads/prepare', json=P).status_code == 409
     assert c.get(f'/api/connections/youtube/uploads/{J}').status_code == 404
