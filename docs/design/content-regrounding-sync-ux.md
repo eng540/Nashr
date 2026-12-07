@@ -82,6 +82,21 @@ items, sha256 866064a5...a85ea08):
    `skip_unchanged`). With usable sources present, a real re-check may still
    write a downgrade to `ungrounded`; that is new evidence, not a gate breach.
 
+## Validation on the 2026-12-02 bank snapshot
+
+Offline run against the sha256-verified snapshot (613 DRAFT text items; the
+snapshot predates the stat-pass flags, so live-only needs_source coverage is
+not measurable offline):
+
+- 596 of 613 items carry claim candidates; 17 are claim-free and skip. 6,321
+  candidates, mean 10.3 per item, none hit the 50-item cap. 83% carry digits;
+  marker-only candidates are 17% and on-topic for this bank.
+- Audit-marker coverage: all 29 items carrying the audit's "[لم يتحقق]" marker
+  yield candidates (408), and the marker sits on the same line as the flagged
+  figure, so the flagged claim is the candidate. Nothing marked by the audit
+  falls outside the extractor.
+- Write gates and idempotency re-proved on the same data (see "Write gates").
+
 ## 2. Periodic sync connection design
 
 `docs/operations/PERIODIC_SYNC_ENABLEMENT.md` describes the scheduler
