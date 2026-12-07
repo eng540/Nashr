@@ -1,4 +1,5 @@
-"""Owner-only private upload steps. Never public, never scheduled, one call per step."""
+"""Owner-only upload steps. Private unless the owner picks unlisted/public and confirms it explicitly. Never scheduled, one call per step."""
+from typing import Literal
 from uuid import UUID
 from fastapi import APIRouter, Depends, Request, HTTPException
 from fastapi.responses import JSONResponse
@@ -18,11 +19,14 @@ class Prepare(BaseModel):
     made_for_kids: StrictBool
     contains_synthetic_media: StrictBool
     confirm_private_upload: StrictBool
+    privacy: Literal['private', 'unlisted', 'public'] = 'private'
+    confirm_public_upload: StrictBool = False
 
 
 class Step(BaseModel):
     model_config = ConfigDict(extra='forbid')
     confirm_private_upload: StrictBool
+    confirm_public_upload: StrictBool = False
 
 
 @router.post('/prepare')
@@ -30,10 +34,13 @@ async def prepare(payload: Prepare, request: Request, session: AsyncSession = De
     mutation_owner(request)
     if payload.confirm_private_upload is not True:
         raise HTTPException(409, 'أكد الرفع الخاص لهذا الفيديو صراحةً.')
+    if payload.privacy == 'public' and payload.confirm_public_upload is not True:
+        raise HTTPException(409, 'أكد النشر العلني لهذا الفيديو صراحةً.')
     try:
         return JSONResponse(await service.prepare(session, payload.artifact_id, category_id=payload.category_id,
                                                   made_for_kids=payload.made_for_kids,
-                                                  contains_synthetic_media=payload.contains_synthetic_media), headers=HEADERS)
+                                                  contains_synthetic_media=payload.contains_synthetic_media,
+                                                  privacy=payload.privacy), headers=HEADERS)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from None
 
@@ -44,7 +51,7 @@ async def advance(jid: UUID, payload: Step, request: Request, session: AsyncSess
     if payload.confirm_private_upload is not True:
         raise HTTPException(409, 'أكد الرفع الخاص لهذا الفيديو صراحةً.')
     try:
-        return JSONResponse(await service.advance(session, jid), headers=HEADERS)
+        return JSONResponse(await service.advance(session, jid, public_confirmed=payload.confirm_public_upload), headers=HEADERS)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from None
 

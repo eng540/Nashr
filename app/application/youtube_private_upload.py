@@ -1,5 +1,6 @@
-"""Owner-driven private YouTube upload. Every video is uploaded PRIVATE; no route here can
-publish, schedule or change privacy. One owner call per step, so the owner sees each video.
+"""Owner-driven YouTube upload. Privacy is chosen by the owner per video (private by default;
+unlisted or public only when explicitly requested and separately confirmed). No route here can
+schedule or change privacy afterwards. One owner call per step, so the owner sees each video.
 Reuses the pinned lifecycle in youtube_execution (hash, fingerprint and metadata checks)."""
 import hashlib
 import json
@@ -14,6 +15,7 @@ from app.application.managed_connections import key
 from app.infrastructure.artifact_storage import S3ArtifactStorage
 from app.infrastructure.database.models import ArtifactModel, YouTubeConnectionModel as Connection, YouTubeUploadModel as Job
 
+PRIVACY_VALUES = ('private', 'unlisted', 'public')
 MAX_BYTES = 512 * 1024 ** 2
 CHUNK = 8 * 1024 ** 2
 
@@ -49,21 +51,26 @@ async def media(session, uid):
     return data
 
 
-async def prepare(session, uid, *, category_id, made_for_kids, contains_synthetic_media):
-    """Creates a local DRAFT job. Privacy is fixed to private. Nothing is sent to Google."""
+async def prepare(session, uid, *, category_id, made_for_kids, contains_synthetic_media, privacy='private'):
+    """Creates a local DRAFT job with the owner-chosen privacy (default private). Nothing is sent to Google."""
+    if privacy not in PRIVACY_VALUES:
+        raise ValueError('خصوصية غير صالحة.')
     _, channel_id = await credentials(session)
     data = await media(session, uid)
     job = await core.prepare(session, uid, channel_id=channel_id, media_sha256=hashlib.sha256(data).hexdigest(),
-                             total_bytes=len(data), privacy='private', made_for_kids=made_for_kids,
+                             total_bytes=len(data), privacy=privacy, made_for_kids=made_for_kids,
                              contains_synthetic_media=contains_synthetic_media, category_id=category_id)
     return view(job)
 
 
-async def advance(session, jid):
+async def advance(session, jid, *, public_confirmed=False):
     """One owner-confirmed step: create the resumable session, or send one 8 MiB chunk."""
     job = await core.locked(session, jid)
-    if job.metadata_snapshot.get('privacy') != 'private':
-        raise ValueError('هذا المسار يرفع بخصوصية خاصة فقط.')
+    privacy = job.metadata_snapshot.get('privacy')
+    if privacy not in PRIVACY_VALUES:
+        raise ValueError('خصوصية الرفع غير صالحة.')
+    if privacy == 'public' and public_confirmed is not True:
+        raise ValueError('أكد النشر العلني لهذا الفيديو صراحةً.')
     token, channel_id = await credentials(session)
     content = await media(session, job.artifact_id)
     async with httpx.AsyncClient(timeout=60, follow_redirects=False) as client:
