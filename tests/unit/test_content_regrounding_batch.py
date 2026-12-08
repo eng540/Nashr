@@ -134,6 +134,7 @@ def test_gate_loss_of_sources_preserves_stored_verdict():
 def test_gate_unchecked_never_overwrites_stored():
     # defensive: if a future checker emits unchecked despite usable sources, stored evidence wins
     unchecked_payload = {"checker_version": "v2", "checked_at": "t", "verdict": "unchecked",
+                         "sources": [{"id": "sbc", "sha256": "aaa"}],
                          "counts": {}, "claims": [{"claim": CLAIM, "verdict": "unchecked"}]}
     with patch("app.application.content_regrounding.artifact_grounding_payload", return_value=unchecked_payload):
         [a] = plan_regrounding([art(1, metadata=dict(GROUNDED_STORED))], {"sbc": SOURCE}, checked_at="t")
@@ -145,3 +146,34 @@ def test_boundary_real_recheck_may_downgrade_with_sources():
     stored_item = art(1, content="يجب أن يكون عرض المدخل ٩ أمتار كاملة", metadata=dict(GROUNDED_STORED))
     [a] = plan_regrounding([stored_item], {"sbc": SOURCE}, checked_at="t")
     assert a.action == WRITE and a.payload["verdict"] == "ungrounded"
+
+
+STORED_TWO_SOURCES = {"grounding": {"checker_version": "content-regrounding-v1", "checked_at": "t0",
+                                    "verdict": "grounded", "counts": {"grounded": 1},
+                                    "sources": [{"id": "sbc", "sha256": "aaa"}, {"id": "laiha", "sha256": "bbb"}],
+                                    "claims": [{"claim": CLAIM, "verdict": "grounded", "match_tier": "exact",
+                                                "source_registration_id": "sbc", "reason": ""}]}}
+
+
+def test_gate_partial_source_loss_preserves_stored():
+    # stored verdict was checked against two sources; only sbc remains, and the
+    # claim still matches sbc, so a naive run would rewrite "grounded" on less coverage
+    item = art(1, metadata=dict(STORED_TWO_SOURCES))
+    [a] = plan_regrounding([item], {"sbc": SOURCE}, checked_at="t")
+    assert a.action == SKIP_PRESERVE
+    report = execute_regrounding([a], lambda i, *, expected_updated_at, payload: (_ for _ in ()).throw(AssertionError("no write")))
+    assert report.written == 0 and report.skipped_preserve == 1
+
+
+def test_same_source_set_allows_recheck():
+    stored = {"grounding": {**STORED_TWO_SOURCES["grounding"], "sources": [{"id": "sbc", "sha256": "aaa"}]}}
+    item = art(1, content=CLAIM + "\nادعاء جديد ٤٢ غير موجود", metadata=stored)
+    [a] = plan_regrounding([item], {"sbc": SOURCE}, checked_at="t")
+    assert a.action == WRITE  # not a subset: coverage unchanged, real re-check proceeds
+
+
+def test_grown_source_set_allows_write():
+    item = art(1, metadata=dict(STORED_TWO_SOURCES))
+    other = "تنص اللائحة على أن لا يقل ارتفاع الدور عن ثلاثة أمتار ونصف"
+    [a] = plan_regrounding([item], {"sbc": SOURCE, "laiha": other}, checked_at="t")
+    assert a.action != SKIP_PRESERVE  # superset: coverage grew, re-check is safe

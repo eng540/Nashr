@@ -85,15 +85,31 @@ def main(argv: list[str]) -> int:
               file=sys.stderr)
         return 2
     base = argv[1].rstrip("/")
-    opts = dict(zip(argv[2::2], argv[3::2]))
+    known = {"--session-cookie-file", "--items-file", "--sources-file", "--max-items", "--samples", "--review-status"}
+    args = argv[2:]
+    if len(args) % 2:
+        print("FAIL: every option needs a value, in --flag VALUE pairs", file=sys.stderr)
+        return 2
+    opts = dict(zip(args[::2], args[1::2]))
+    unknown = [k for k in opts if k not in known]
+    if unknown:
+        print(f"FAIL: unknown option(s): {', '.join(unknown)}", file=sys.stderr)
+        return 2
+    if any(k.startswith("--") and not v for k, v in opts.items()):
+        print("FAIL: empty option value", file=sys.stderr)
+        return 2
     offline = "--items-file" in opts
     if not offline and "--session-cookie-file" not in opts:
         print("live mode needs --session-cookie-file PATH (or use: offline --items-file PATH)", file=sys.stderr)
         return 2
     cookie = Path(opts["--session-cookie-file"]).read_text(encoding="utf-8").strip() if not offline else ""  # never printed
     sources = json.loads(Path(opts["--sources-file"]).read_text(encoding="utf-8")) if "--sources-file" in opts else {}
-    max_items = int(opts.get("--max-items", "500"))
-    samples = int(opts.get("--samples", "5"))
+    try:
+        max_items = int(opts.get("--max-items", "1000"))
+        samples = int(opts.get("--samples", "5"))
+    except ValueError:
+        print("FAIL: --max-items and --samples must be integers", file=sys.stderr)
+        return 2
     review_status = opts.get("--review-status", "DRAFT")
 
     if offline:

@@ -132,3 +132,20 @@ def test_payload_all_grounded():
     p = artifact_grounding_payload(content, {"sbc": SOURCE}, checked_at="t")
     assert p["verdict"] == GROUNDED
     assert p["claims"][0]["source_registration_id"] == "sbc"
+
+
+def test_payload_records_source_ids_and_hashes():
+    p = artifact_grounding_payload("العرض 15 مترا مطابق للكود.", {"sbc": SOURCE, "empty": "  "}, checked_at="t")
+    assert [r["id"] for r in p["sources"]] == ["sbc"]
+    assert len(p["sources"][0]["sha256"]) == 16
+    p2 = artifact_grounding_payload("العرض 15 مترا مطابق للكود.", {}, checked_at="t")
+    assert p2["sources"] == []
+
+
+def test_persian_digits_are_claim_candidates():
+    assert extract_claim_candidates("الارتفاع ۱۵ مترا حسب الكود") == ["الارتفاع ۱۵ مترا حسب الكود"]
+
+
+def test_persian_digits_exact_match_latin_source():
+    v = reground_claim("لا يقل عرض الشارع عن ۱۵ مترا في المناطق السكنية", {"sbc": build_index(SOURCE)})
+    assert v.verdict == GROUNDED and v.match_tier == "exact"

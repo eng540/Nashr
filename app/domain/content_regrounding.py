@@ -24,6 +24,7 @@ ungrounded/unchecked, evidence rather than proof.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
 
@@ -60,7 +61,7 @@ MAX_CANDIDATE_CHARS = 500
 _TIER_RANK = {None: 0, "words": 1, "skeleton": 2, "exact": 3}
 
 # Digits: Latin or Arabic-Indic. Clause markers: Saudi building code references.
-_DIGIT = re.compile(r"[0-9٠-٩]")
+_DIGIT = re.compile(r"[0-9٠-٩۰-۹]")  # Latin, Arabic-Indic and Extended Arabic-Indic (Persian)
 _CLAUSE_MARKER = re.compile(r"(كود|اشتراطات|اشتراط|SBC|بند|الماده|المادة|الفقره|الفقرة)")
 _SEGMENT_SPLIT = re.compile(r"[\n.!?؟؛]+")
 
@@ -143,6 +144,11 @@ def artifact_grounding_payload(
     layer keeps no clock.
     """
     usable = {sid: build_index(text) for sid, text in sources.items() if normalize(text)}
+    source_refs = [
+        {"id": sid, "sha256": hashlib.sha256(fold_digits(text).encode("utf-8")).hexdigest()[:16]}
+        for sid, text in sources.items()
+        if normalize(text)
+    ]
     claims = extract_claim_candidates(content)
     if not usable:
         verdicts = [ClaimVerdict(c, UNCHECKED, reason="no_usable_source_text") for c in claims]
@@ -168,6 +174,9 @@ def artifact_grounding_payload(
         "checker_version": CHECKER_VERSION,
         "checked_at": checked_at,
         "verdict": overall,
+        # the source set this verdict was checked against: partial loss of
+        # sources later must preserve this verdict, not silently re-check on less
+        "sources": source_refs,
         "counts": counts,
         "claims": [
             {

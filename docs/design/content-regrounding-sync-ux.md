@@ -75,12 +75,16 @@ items, sha256 866064a5...a85ea08):
    usable, every DRAFT item plans `skip_no_sources` and the writer is never
    called. Snapshot proof: the same bank that planned 596 draft writes with
    zero sources before the gate now plans 613 skips, 0 writes.
-2. Loss of sources preserves prior evidence. A stored verdict is never
-   replaced by `unchecked` (a non-result): with sources lost after a sourced
-   run, all 613 items plan `skip_no_sources` / `skip_preserve_stored`, stored
-   verdicts untouched; with sources back, the run is idempotent (596
-   `skip_unchanged`). With usable sources present, a real re-check may still
-   write a downgrade to `ungrounded`; that is new evidence, not a gate breach.
+2. Loss of sources preserves prior evidence. The payload records the source
+   set it was checked against (ids plus a 16-char sha256 of each source text).
+   With the registry empty, the whole plan is `skip_no_sources` (that is what
+   the 613-item snapshot run does). With sources partly lost (current ids a
+   strict subset of the stored ids), affected items plan `skip_preserve_stored`
+   instead of a silent re-check on less coverage; `skip_preserve_stored` also
+   blocks any `unchecked` (a non-result) from overwriting a stored verdict.
+   With sources back, the run is idempotent (596 `skip_unchanged` on the
+   snapshot). With the same or a grown source set, a real re-check proceeds and
+   may write a downgrade to `ungrounded`; that is new evidence, not a breach.
 
 ## Validation on the 2026-12-02 bank snapshot
 

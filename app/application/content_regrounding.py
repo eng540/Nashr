@@ -115,6 +115,13 @@ def plan_regrounding(
             # evidence stays as it is; nothing is written, nothing downgraded.
             actions.append(PlannedAction(art.id, SKIP_NO_SOURCES, payload, art.updated_at))
             continue
+        stored_ids = {ref.get("id") for ref in (stored or {}).get("sources") or [] if isinstance(ref, dict)} - {None}
+        current_ids = {ref["id"] for ref in payload["sources"]}
+        if stored_ids and current_ids < stored_ids:
+            # Partial loss of sources: re-checking on a strict subset would
+            # silently downgrade coverage, so preserve the stored verdict.
+            actions.append(PlannedAction(art.id, SKIP_PRESERVE, payload, art.updated_at))
+            continue
         # No claim candidates and nothing stored before: nothing to say, skip.
         if not payload["claims"] and stored is None:
             actions.append(PlannedAction(art.id, SKIP_NO_CLAIMS, None, art.updated_at))
