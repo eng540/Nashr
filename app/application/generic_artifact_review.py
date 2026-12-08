@@ -11,6 +11,8 @@ from app.domain.output_contracts import OutputContractDefinition
 from app.domain.quizzes import QuizPayload
 from app.domain.policies import ProductionPolicyDefinition
 from app.domain.production_context import PinnedOutputContract, PinnedPolicy
+from app.domain.novelty import NOVELTY_METADATA_KEY, assess_novelty
+from app.domain.publisher_identity import idea_fields_from_metadata
 from app.infrastructure.database.models import ArtifactModel
 
 
@@ -29,6 +31,8 @@ def _payload(row: ArtifactModel) -> dict[str, Any]:
         "review_status": row.review_status,
         "review_note": row.review_note,
         "reviewed_at": row.reviewed_at,
+        "idea_fields": (row.artifact_metadata or {}).get("idea_fields"),
+        "novelty": (row.artifact_metadata or {}).get("novelty"),
         "created_at": row.created_at,
         "updated_at": row.updated_at,
     }
@@ -107,6 +111,44 @@ def _validate_review_candidate(row: ArtifactModel, content: str | None, metadata
 class GenericArtifactReviewService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
+        self._novelty_corpus: list[tuple[str, str]] | None = None
+        self._pending_novelty: dict[Any, Any] = {}
+
+    def _is_novelty_subject(self, row: ArtifactModel) -> bool:
+        """Only standalone text ideas go through the novelty gate; media,
+        quizzes, platform variants and wrapper kinds are excluded."""
+        if row.kind != "TEXT" or not row.content or not row.content.strip():
+            return False
+        metadata = row.artifact_metadata or {}
+        if metadata.get("source_type") == "PLATFORM_VARIANT":
+            return False
+        return not any(
+            metadata.get(key) is not None
+            for key in ("telegram_album", "telegram_live_photo", "telegram_native")
+        )
+
+    async def _load_novelty_corpus(self, exclude_id) -> list[tuple[str, str]]:
+        if self._novelty_corpus is None:
+            rows = (await self.session.execute(
+                select(ArtifactModel.id, ArtifactModel.content, ArtifactModel.artifact_metadata)
+                .where(
+                    ArtifactModel.kind == "TEXT",
+                    ArtifactModel.review_status.in_(("DRAFT", "APPROVED")),
+                    ArtifactModel.content.is_not(None),
+                )
+            )).all()
+            self._novelty_corpus = [
+                (str(item_id), content)
+                for item_id, content, metadata in rows
+                if isinstance(content, str)
+                and content.strip()
+                and (metadata or {}).get("source_type") != "PLATFORM_VARIANT"
+                and not any(
+                    (metadata or {}).get(key) is not None
+                    for key in ("telegram_album", "telegram_live_photo", "telegram_native")
+                )
+            ]
+        return [(item_id, text) for item_id, text in self._novelty_corpus if item_id != str(exclude_id)]
 
     async def list(self, review_status: str = "DRAFT", limit: int = 50, offset: int = 0) -> dict[str, Any]:
         if review_status not in {"DRAFT", "APPROVED", "REJECTED"}:
@@ -151,6 +193,7 @@ class GenericArtifactReviewService:
         elif candidate_metadata.get('telegram_live_photo') is not None:
             raise ValueError('Use the dedicated Live Photo creation workflow.')
         _validate_review_candidate(row, candidate_content, candidate_metadata)
+        idea_fields_from_metadata(candidate_metadata)
         if (row.artifact_metadata or {}).get("source_type") == "PLATFORM_VARIANT":
             from app.application.platform_variants import _resolve_profile
             _, profile = _resolve_profile(str(candidate_metadata["platform"]))
@@ -176,16 +219,27 @@ class GenericArtifactReviewService:
 
     async def _validate_approval(self, row):
         _validate_review_candidate(row, row.content, dict(row.artifact_metadata or {}))
+        idea_fields_from_metadata(row.artifact_metadata)
         if (row.artifact_metadata or {}).get("telegram_album") is not None:
             from app.application.telegram_albums import resolve_album
             await resolve_album(self.session, row.artifact_metadata)
         if (row.artifact_metadata or {}).get('telegram_live_photo') is not None:
             from app.application.telegram_live_photos import resolve_live_photo
             await resolve_live_photo(self.session, row.artifact_metadata)
+        if self._is_novelty_subject(row):
+            corpus = await self._load_novelty_corpus(row.id)
+            verdict = assess_novelty(row.content, corpus)
+            if verdict.blocking:
+                raise ValueError(verdict.note)
+            self._pending_novelty[row.id] = verdict
 
     async def _apply_approval(self, row, review_note):
         if (row.artifact_metadata or {}).get("source_type") == "PLATFORM_VARIANT":
             row.artifact_metadata = {**row.artifact_metadata, "needs_review": False}
+        verdict = self._pending_novelty.pop(row.id, None)
+        if verdict is not None:
+            assessed_at = datetime.now(timezone.utc).isoformat()
+            row.artifact_metadata = {**(row.artifact_metadata or {}), NOVELTY_METADATA_KEY: verdict.to_metadata(assessed_at)}
         row.review_status = "APPROVED"
         row.review_note = review_note.strip() if review_note and review_note.strip() else None
         row.reviewed_at = datetime.now(timezone.utc)
