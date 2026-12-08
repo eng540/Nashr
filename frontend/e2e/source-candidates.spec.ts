@@ -43,7 +43,10 @@ for (const [label, size] of [["desktop", { width: 1280, height: 900 }], ["mobile
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
     expect(calls.every((c) => c.startsWith("GET "))).toBeTruthy();
     await page.screenshot({ path: info.outputPath(`source-candidates-${label}.png`), fullPage: true });
-    fs.mkdirSync("/downloads/nashr-review/ui", { recursive: true });
-    await page.screenshot({ path: `/downloads/nashr-review/ui/source-candidates-${label}.png`, fullPage: true });
+    // Best-effort review copy for the dev machine; CI runners cannot write /downloads.
+    try {
+      fs.mkdirSync("/downloads/nashr-review/ui", { recursive: true });
+      await page.screenshot({ path: `/downloads/nashr-review/ui/source-candidates-${label}.png`, fullPage: true });
+    } catch { /* review copy unavailable (e.g. CI) */ }
   });
 }
