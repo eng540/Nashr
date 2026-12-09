@@ -20,6 +20,13 @@ async def test_temporary_cleanup_runs_without_blocking_publishing(monkeypatch,ca
     monkeypatch.setattr('app.application.tiktok_oauth.cleanup_expired_flows',cleanup)
     monkeypatch.setattr('app.application.instagram_runtime.process_approved',instagram)
     monkeypatch.setattr('app.application.facebook_reel_runtime.process_approved',facebook)
+    async def noop(*a,**k): return 0
+    # run_schedule_trigger also calls these workers; without stubs they open a DB
+    # session and hang in a no-DB environment.
+    monkeypatch.setattr('app.application.tiktok_inbox_oauth.cleanup_expired_flows',noop)
+    monkeypatch.setattr('app.application.youtube_oauth.cleanup_expired_flows',noop)
+    monkeypatch.setattr('app.application.facebook_text_runtime.process_approved',noop)
+    monkeypatch.setattr('app.application.nashr_agent.process_tasks',noop)
     monkeypatch.setattr(main,'process_due_schedule_items',due)
     with pytest.raises(asyncio.CancelledError):
         await main.run_schedule_trigger()

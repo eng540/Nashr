@@ -14,6 +14,10 @@ from app.infrastructure.database.session import get_session
 
 router = APIRouter()
 
+# Bound the bank read per preview request; newest items are the most relevant
+# for duplicate checks and this keeps memory use predictable.
+CORPUS_LIMIT = 2000
+
 
 class IdeaPreview(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -36,6 +40,7 @@ async def _corpus(session: AsyncSession) -> list[tuple[str, str]]:
         select(ArtifactModel.id, ArtifactModel.content, ArtifactModel.artifact_metadata)
         .where(ArtifactModel.kind == "TEXT", ArtifactModel.review_status.in_(("DRAFT", "APPROVED")),
                ArtifactModel.content.is_not(None))
+        .order_by(ArtifactModel.created_at.desc()).limit(CORPUS_LIMIT)
     )).all()
     return [(str(i), c) for i, c, m in rows
             if isinstance(c, str) and c.strip() and (m or {}).get("source_type") != "PLATFORM_VARIANT"]
