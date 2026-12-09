@@ -281,6 +281,8 @@ def create_app() -> FastAPI:
     from app.api.instagram_batch_reviews import router as instagram_batch_reviews_router
     from app.api.nashr_agent import router as nashr_agent_router
     application.include_router(nashr_agent_router)
+    from app.api.publisher_engine import router as publisher_engine_router
+    application.include_router(publisher_engine_router)
     application.include_router(instagram_batch_reviews_router)
     application.include_router(instagram_page_connections_router)
     application.include_router(instagram_direct_connections_router)
