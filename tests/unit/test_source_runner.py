@@ -66,8 +66,13 @@ async def test_controlled_clock_ticks_sync_when_due_only_and_shutdown_is_clean(m
     def fetch(row):
         calls.append((row.display_name, clock["now"]))
         return [_item("x", "hello world content one")]
-    app = FastAPI(lifespan=lambda a: sch.runner_lifespan(
-        _factory(eng), fetch=fetch, clock=lambda: clock["now"], sleep=tk.sleep, base=BASE, period_s=1))
+    @asynccontextmanager
+    async def lifespan(a):
+        # Newer FastAPI requires a lifespan to yield a mapping or None, not the runner.
+        async with sch.runner_lifespan(
+                _factory(eng), fetch=fetch, clock=lambda: clock["now"], sleep=tk.sleep, base=BASE, period_s=1):
+            yield None
+    app = FastAPI(lifespan=lifespan)
     before = len(asyncio.all_tasks())
     async with app.router.lifespan_context(app):
         await asyncio.wait_for(tk.sleeping.wait(), 5)             # tick 1 done: never-run source synced
