@@ -18,8 +18,12 @@ from app.domain.content_regrounding import fold_digits
 # to the explicit hosts only if the owner wants a stricter rule.
 OFFICIAL_DOMAINS: tuple[str, ...] = (
     "gov.sa",
-    "gastat.gov.sa", "sce.org.sa", "momah.gov.sa", "mc.gov.sa", "mot.gov.sa", "haj.gov.sa",
+    "momah.gov.sa", "mc.gov.sa", "mot.gov.sa", "haj.gov.sa",
 )
+# Removed 2026-12-10: "gastat.gov.sa" and "sce.org.sa" have no DNS record (GASTAT's real site is
+# stats.gov.sa, already under gov.sa). A dead non-gov.sa name such as sce.org.sa could be registered
+# by anyone later, so it must not stay on the list. The Saudi Council of Engineers site is saudieng.sa
+# (not under gov.sa); it is excluded until the owner decides to allow it, narrowest form "www.saudieng.sa".
 
 MAX_SUGGESTIONS = 5
 EXCERPT_CHARS = 200
