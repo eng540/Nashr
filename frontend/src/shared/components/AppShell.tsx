@@ -27,7 +27,7 @@ export function AppShell({children}:{children:ReactNode}){
  },[location.pathname,location.hash,navigationType]);
  const journey=[{to:"/sources/library",label:"1.المصادر"},{to:"/production",label:"2.الإنتاج"},{to:"/bank",label:"3.المراجعة والوجهات"},{to:"/publishing",label:"4.الجدولة والنتائج"}];
  const [menuOpen,setMenuOpen]=useState(false);
- const routeLabel=navItems.find(i=>i.to===location.pathname)?.label??'مساحة العمل';
+ const routeLabel=location.pathname==='/publisher/preview'?'معاينة الأفكار والسلاسل':navItems.find(i=>i.to===location.pathname)?.label??'مساحة العمل';
  useEffect(()=>{setMenuOpen(false);document.title=routeLabel+' | نشر';},[location.pathname,routeLabel]);
  useEffect(()=>{if(!menuOpen)return;const close=(e:KeyboardEvent)=>{if(e.key==='Escape'){setMenuOpen(false);document.getElementById('navigation-toggle')?.focus();}};document.addEventListener('keydown',close);return()=>document.removeEventListener('keydown',close);},[menuOpen]);
  const brand=<NavLink to="/bank" className="app-brand"><span className="app-brand-mark">ن</span><span><strong>نشر <span>Nashr</span></strong><small>من المحتوى إلى النشر</small></span></NavLink>;
