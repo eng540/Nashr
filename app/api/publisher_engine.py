@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.application.generic_artifact_review import GenericArtifactReviewService
+from app.application.generic_artifact_review import GenericArtifactReviewService, StaleArtifactError
 from app.api.frontend import frontend_index_response
 from app.api.instagram_connections import HEADERS, owner
 from app.domain.idea_engine import generate_ideas
@@ -157,8 +157,8 @@ async def sources_attach(payload: SourceAttach, request: Request, session: Async
         payload.clear_needs_source)
     if added:
         try:
-            await service.update(payload.artifact_id, None, merged)
-        except ValueError as e:
+            await service.update(payload.artifact_id, None, merged, expected_metadata=current["metadata"])
+        except (StaleArtifactError, ValueError) as e:
             raise HTTPException(409, str(e)) from None
     return JSONResponse({"artifact_id": str(payload.artifact_id), "attached": added,
                          "unchanged": not added, "official_sources": merged.get("official_sources", [])},
