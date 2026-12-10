@@ -81,3 +81,26 @@ def suggest_sources(query: str, items: list[SourceItem], limit: int = MAX_SUGGES
                     "matched_terms": matched})
     out.sort(key=lambda s: (-s["score"], s["url"]))
     return out[:limit]
+
+
+def merge_official_sources(metadata: dict | None, sources: list[dict], verified_at: str,
+                           clear_needs_source: bool = False) -> tuple[dict, list[dict]]:
+    """Return (new_metadata, added). Keeps every existing key, dedups on url, never mutates the input.
+
+    `added` is empty when every url is already attached; the caller then skips the write.
+    needs_source is cleared only when asked and only if something is attached afterwards."""
+    meta = dict(metadata or {})
+    existing = [s for s in (meta.get("official_sources") or []) if isinstance(s, dict)]
+    have = {s.get("url") for s in existing}
+    added: list[dict] = []
+    for s in sources:
+        if s["url"] in have:
+            continue
+        have.add(s["url"])
+        added.append({"name": s["name"], "url": s["url"], "verified_at": verified_at})
+    if not added:
+        return meta, []
+    meta["official_sources"] = existing + added
+    if clear_needs_source:
+        meta["needs_source"] = False
+    return meta, added

@@ -27,6 +27,33 @@ type Series = { central_idea: string; episode_count: number; dropped_duplicates:
   branches: { branch: string; label: string; episodes: Episode[] }[] };
 type Result = { kind: "ideas"; data: Ideas } | { kind: "series"; data: Series };
 
+type Suggestion = { name: string; url: string; excerpt: string; matched_terms: string[] };
+
+// Read-only: asks for official-source suggestions on click. Nothing is attached or saved from here.
+function SourceSuggestions({ query }: { query: string }) {
+  const [state, setState] = useState<"idle" | "busy" | "failed" | "done">("idle");
+  const [items, setItems] = useState<Suggestion[]>([]);
+  async function load() {
+    setState("busy");
+    try {
+      const data = await post<{ persisted: false; results: { suggestions: Suggestion[] }[] }>(
+        "/api/publisher/sources/suggest", { queries: [query] });
+      setItems(data.results[0]?.suggestions ?? []);
+      setState("done");
+    } catch { setState("failed"); }
+  }
+  return <div className="space-y-2 text-sm">
+    <button type="button" disabled={state === "busy"} onClick={load} className="rounded-lg border border-slate-300 px-3 py-1">اقتراح مصادر رسمية</button>
+    {state === "failed" && <p role="alert">تعذّر جلب الاقتراحات. لم يُحفظ شيء.</p>}
+    {state === "done" && !items.length && <p>لا توجد مصادر رسمية مطابقة بين المصادر المزامنة. تبقى «تحتاج مصدرًا رسميًا».</p>}
+    {state === "done" && !!items.length && <ul className="space-y-2" aria-label="مصادر رسمية مقترحة">{items.map(item => <li key={item.url}>
+      <a className="break-all underline" href={item.url} target="_blank" rel="noreferrer noopener">{item.name}</a>
+      <p className="text-slate-600">{item.excerpt}</p>
+      <p className="text-slate-600">اقتراح للترتيب فقط وليس تحققًا؛ راجع المصدر قبل الاعتماد عليه.</p>
+    </li>)}</ul>}
+  </div>;
+}
+
 function Options({ values }: { values: Record<string, string> }) {
   return Object.entries(values).map(([value, label]) => <option key={value} value={value}>{label}</option>);
 }
@@ -128,6 +155,7 @@ export function PublisherPreviewPage() {
           <div><dt className="font-bold">السؤال قبل اتخاذ القرار</dt><dd>{idea.idea_fields.question_before_deciding}</dd></div>
         </dl>
         {idea.needs_sources && <p className="text-sm text-amber-900">تحتاج مصدرًا رسميًا</p>}
+        <SourceSuggestions query={idea.title} />
       </article>)}</div>
     </section>}
     {result?.kind === "series" && <section aria-label="نتائج السلسلة" className="space-y-3">

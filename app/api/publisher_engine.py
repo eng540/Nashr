@@ -1,16 +1,20 @@
 """Read-only previews of the publisher idea engine and branching series.
 Nothing is persisted and nothing is published; owner login required."""
+from datetime import datetime, timezone
+from uuid import UUID
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.application.generic_artifact_review import GenericArtifactReviewService, StaleArtifactError
 from app.api.frontend import frontend_index_response
 from app.api.instagram_connections import HEADERS, owner
 from app.domain.idea_engine import generate_ideas
 from app.domain.series_engine import build_series
-from app.domain.source_suggestions import SourceItem, is_official_url, suggest_sources
+from app.domain.source_suggestions import SourceItem, is_official_url, merge_official_sources, suggest_sources
 from app.infrastructure.database.models import ArtifactModel, SourceItemModel, SourceRegistrationModel
 from app.infrastructure.database.session import get_session
 
@@ -117,3 +121,45 @@ async def sources_suggest(payload: SourceSuggest, request: Request, session: Asy
         "persisted": False,
         "results": [{"query": q, "suggestions": suggest_sources(q, items)} for q in queries],
     }, headers=HEADERS)
+
+
+class SourceAttach(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    artifact_id: UUID
+    urls: list[str] = Field(min_length=1, max_length=10)
+    clear_needs_source: bool = False
+
+
+@router.post("/api/publisher/sources/attach")
+async def sources_attach(payload: SourceAttach, request: Request, session: AsyncSession = Depends(get_session)):
+    """Explicit owner action: attach official sources to a DRAFT artifact only.
+
+    The client sends urls only. Each must be on the official allowlist and match a synced source item
+    (re-checked here); the name comes from the server. Existing metadata keys are kept (the update
+    replaces metadata wholesale), attaching is idempotent per url, APPROVED/REJECTED get 409."""
+    owner(request)
+    service = GenericArtifactReviewService(session)
+    try:
+        current = await service.get(payload.artifact_id)
+    except LookupError:
+        raise HTTPException(404, "العنصر غير موجود.") from None
+    if current["review_status"] != "DRAFT":
+        raise HTTPException(409, "الإرفاق متاح لمسودة فقط؛ العناصر المعتمدة أو المرفوضة لا تُعدَّل.")
+    known = {i.url: i for i in await _source_items(session)}
+    chosen: list[dict] = []
+    for url in dict.fromkeys(u.strip() for u in payload.urls):
+        item = known.get(url)
+        if item is None or not is_official_url(url):
+            raise HTTPException(422, "المصدر غير رسمي أو غير موجود بين المصادر المزامَنة.")
+        chosen.append({"name": item.name, "url": url})
+    merged, added = merge_official_sources(
+        current["metadata"], chosen, datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        payload.clear_needs_source)
+    if added:
+        try:
+            await service.update(payload.artifact_id, None, merged, expected_metadata=current["metadata"])
+        except (StaleArtifactError, ValueError) as e:
+            raise HTTPException(409, str(e)) from None
+    return JSONResponse({"artifact_id": str(payload.artifact_id), "attached": added,
+                         "unchanged": not added, "official_sources": merged.get("official_sources", [])},
+                        headers=HEADERS)
