@@ -13,7 +13,8 @@ const branches = {
   before_decision: "قبل القرار", decision_thinking: "التفكير في القرار",
   finding_mistakes: "اكتشاف الأخطاء", case_studies: "دراسة الحالات",
 };
-const novelty: Record<string, string> = { NEW: "جديدة", REWORK: "معالجة مختلفة", EXTENDS: "تكمّل محتوى سابقًا", DUPLICATE: "مكررة" };
+const noveltyLabel = (v: string) => novelty[v] ?? "غير محدد";
+const novelty: Record<string, string> = { NOVEL: "جديدة", NEW: "جديدة", REWORK: "معالجة مختلفة", EXTENDS: "تكمّل محتوى سابقًا", DUPLICATE: "مكررة" };
 
 type Idea = {
   title: string; engine: string; engine_label: string; audience: string; level: string;
@@ -119,7 +120,7 @@ export function PublisherPreviewPage() {
       {!result.data.ideas.length && <p className="workspace-surface p-4">لا توجد أفكار مطابقة. جرّب خيارات أخرى.</p>}
       <div className="grid gap-3 lg:grid-cols-2">{result.data.ideas.map((idea, index) => <article key={index} className="workspace-surface min-w-0 space-y-3 break-words p-4">
         <h3 className="font-bold">{idea.title}</h3>
-        <p className="text-sm">{idea.engine_label} · {audiences[idea.audience] ?? idea.audience} · {idea.level} · {novelty[idea.novelty.verdict] ?? idea.novelty.verdict}</p>
+        <p className="text-sm">{idea.engine_label} · {audiences[idea.audience] ?? idea.audience} · {idea.level} · {noveltyLabel(idea.novelty.verdict)}</p>
         <dl className="space-y-2 text-sm">
           <div><dt className="font-bold">معيار القرار</dt><dd>{idea.idea_fields.decision_criterion}</dd></div>
           <div><dt className="font-bold">لماذا تهم الفكرة؟</dt><dd>{idea.idea_fields.reason}</dd></div>
@@ -137,7 +138,7 @@ export function PublisherPreviewPage() {
         {!item.episodes.length && <p>لا توجد حلقات جديدة في هذا الفرع.</p>}
         <ol className="list-decimal space-y-4 ps-5">{item.episodes.map((ep, index) => <li key={index}>
           <h4 className="font-bold">{ep.title}</h4>
-          <p className="text-sm">{novelty[ep.novelty] ?? ep.novelty}{ep.needs_sources ? " · تحتاج مصدرًا رسميًا" : ""}</p>
+          <p className="text-sm">{noveltyLabel(ep.novelty)}{ep.needs_sources ? " · تحتاج مصدرًا رسميًا" : ""}</p>
           <p className="mt-1 text-sm font-bold">أسئلة متابعة</p>
           <ul className="list-disc ps-5 text-sm">{ep.opens_questions.map((question, n) => <li key={n}>{question}</li>)}</ul>
         </li>)}</ol>
