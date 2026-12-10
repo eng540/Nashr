@@ -16,6 +16,19 @@ from app.domain.publisher_identity import idea_fields_from_metadata
 from app.infrastructure.database.models import ArtifactModel
 
 
+class StaleArtifactError(ValueError):
+    """The artifact changed between the caller's read and the locked write."""
+
+
+_UNSET: Any = object()
+
+
+def require_metadata_unchanged(row_metadata: dict[str, Any] | None, expected: Any) -> None:
+    """Optimistic guard used under the row lock: refuse a write based on a stale metadata snapshot."""
+    if expected is not _UNSET and (row_metadata or {}) != (expected or {}):
+        raise StaleArtifactError("تغيّرت المسودة منذ القراءة؛ أعد المحاولة.")
+
+
 def _payload(row: ArtifactModel) -> dict[str, Any]:
     return {
         "id": str(row.id),
@@ -174,10 +187,12 @@ class GenericArtifactReviewService:
         row = await self._get_row(artifact_id)
         return _payload(row)
 
-    async def update(self, artifact_id: UUID, content: str | None, metadata: dict[str, Any] | None) -> dict[str, Any]:
+    async def update(self, artifact_id: UUID, content: str | None, metadata: dict[str, Any] | None,
+                     expected_metadata: Any = _UNSET) -> dict[str, Any]:
         row = await self._get_row(artifact_id, for_update=True)
         if row.review_status != "DRAFT":
             raise ValueError("Only DRAFT generic artifacts can be edited.")
+        require_metadata_unchanged(row.artifact_metadata, expected_metadata)
         candidate_content = row.content if content is None else content
         candidate_metadata = dict(row.artifact_metadata or {}) if metadata is None else dict(metadata)
         if (row.artifact_metadata or {}).get("telegram_album") is not None:
@@ -336,7 +351,9 @@ class GenericArtifactReviewService:
     async def _get_row(self, artifact_id: UUID, *, for_update: bool = False) -> ArtifactModel:
         statement = select(ArtifactModel).where(ArtifactModel.id == artifact_id)
         if for_update:
-            statement = statement.with_for_update()
+            # populate_existing: a locked read must see the committed row, not a copy this session
+            # loaded earlier (the attach route reads first, then writes under the lock).
+            statement = statement.with_for_update().execution_options(populate_existing=True)
         row = (await self.session.execute(statement)).scalar_one_or_none()
         if row is None or row.kind == "POST":
             raise LookupError("Generic Artifact not found.")
