@@ -144,4 +144,4 @@ export function PublisherPreviewPage() {
       </article>)}
     </section>}
   </div>;
-      }
+}
