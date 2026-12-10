@@ -10,7 +10,8 @@ from app.api.frontend import frontend_index_response
 from app.api.instagram_connections import HEADERS, owner
 from app.domain.idea_engine import generate_ideas
 from app.domain.series_engine import build_series
-from app.infrastructure.database.models import ArtifactModel
+from app.domain.source_suggestions import SourceItem, is_official_url, suggest_sources
+from app.infrastructure.database.models import ArtifactModel, SourceItemModel, SourceRegistrationModel
 from app.infrastructure.database.session import get_session
 
 router = APIRouter()
@@ -75,3 +76,44 @@ async def series_preview(payload: SeriesPreview, request: Request, session: Asyn
     except ValueError as e:
         raise HTTPException(422, str(e)) from None
     return JSONResponse(result, headers=HEADERS)
+
+
+class SourceSuggest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    queries: list[str] = Field(min_length=1, max_length=20)
+
+
+SOURCE_ITEM_LIMIT = 3000
+
+
+def _item_url(external_id: str, locator: str) -> str:
+    for candidate in (external_id, locator):
+        if isinstance(candidate, str) and candidate.startswith(("http://", "https://")):
+            return candidate
+    return ""
+
+
+async def _source_items(session: AsyncSession) -> list[SourceItem]:
+    rows = (await session.execute(
+        select(SourceRegistrationModel.display_name, SourceRegistrationModel.locator,
+               SourceItemModel.external_id, SourceItemModel.title, SourceItemModel.content)
+        .join(SourceRegistrationModel, SourceRegistrationModel.id == SourceItemModel.registration_id)
+        .where(SourceRegistrationModel.active.is_(True), SourceItemModel.missing_upstream.is_(False))
+        .order_by(SourceItemModel.updated_at.desc()).limit(SOURCE_ITEM_LIMIT)
+    )).all()
+    items = [SourceItem(name, _item_url(ext, loc), title or "", content or "")
+             for name, loc, ext, title, content in rows]
+    return [i for i in items if is_official_url(i.url)]
+
+
+@router.post("/api/publisher/sources/suggest")
+async def sources_suggest(payload: SourceSuggest, request: Request, session: AsyncSession = Depends(get_session)):
+    """Read-only: ranked official-source suggestions from already-synced items. Attaching is a separate,
+    explicit action; nothing is written and no sync is triggered."""
+    owner(request)
+    queries = [q.strip()[:200] for q in payload.queries]
+    items = await _source_items(session)
+    return JSONResponse({
+        "persisted": False,
+        "results": [{"query": q, "suggestions": suggest_sources(q, items)} for q in queries],
+    }, headers=HEADERS)
