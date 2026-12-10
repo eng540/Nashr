@@ -88,3 +88,22 @@ async def test_invalid_input_is_422(monkeypatch, path, body):
 def test_corpus_read_is_bounded():
     import app.api.publisher_engine as engine_api
     assert 0 < engine_api.CORPUS_LIMIT <= 5000
+
+
+@pytest.mark.anyio
+async def test_preview_page_is_owner_only_and_not_cached(monkeypatch):
+    import app.api.publisher_engine as engine_api
+    from fastapi.responses import HTMLResponse
+
+    monkeypatch.setattr(engine_api, "frontend_index_response", lambda: HTMLResponse("preview shell"))
+    async with _client(monkeypatch) as client:
+        path = "/publisher/preview"
+        response = await client.get(path, headers={"Accept": "text/html"}, follow_redirects=False)
+        assert response.status_code == 303
+        assert response.headers["location"] == "/login"
+        await _login(client)
+        response = await client.get(path, headers={"Accept": "text/html"})
+        assert response.status_code == 200 and response.text == "preview shell"
+        assert response.headers["cache-control"] == "no-store"
+        monkeypatch.delenv("NASHR_AUTH_PASSWORD")
+        assert (await client.get(path)).status_code == 401
