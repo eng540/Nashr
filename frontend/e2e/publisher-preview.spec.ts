@@ -68,3 +68,26 @@ test("handles an expired session and a preview with no matching ideas", async ({
   await preview.click();
   await expect(page.getByText("لا توجد أفكار مطابقة. جرّب خيارات أخرى.")).toBeVisible();
 });
+
+test("source suggestions are explicit, read-only and offer no attach", async ({ page }) => {
+  const posts: string[] = [];
+  await page.route("**/*", route => {
+    const req = route.request(); const path = new URL(req.url()).pathname;
+    if (req.method() === "GET") return route.continue();
+    posts.push(path);
+    if (path === "/api/publisher/ideas/preview") return route.fulfill({ json: { ...ideas, ideas: [{ ...ideas.ideas[0], novelty: { verdict: "NOVEL" } }] } });
+    if (path === "/api/publisher/sources/suggest") return route.fulfill({ json: { persisted: false, results: [{ query: "q", suggestions: [
+      { name: "الهيئة العامة للإحصاء", url: "https://www.gastat.gov.sa/x", excerpt: "رخص البناء", score: 0.9, matched_terms: ["رخص"] }] }] } });
+    return route.abort();
+  });
+  await page.goto("/publisher/preview");
+  await page.getByRole("textbox", { name: "الموضوع" }).fill(topic);
+  await page.getByRole("button", { name: "معاينة الأفكار" }).click();
+  await expect(page.getByText("جديدة", { exact: false })).toBeVisible();
+  expect(posts).toEqual(["/api/publisher/ideas/preview"]);
+  await page.getByRole("button", { name: "اقتراح مصادر رسمية" }).click();
+  await expect(page.getByRole("list", { name: "مصادر رسمية مقترحة" })).toContainText("الهيئة العامة للإحصاء");
+  await expect(page.getByRole("link", { name: "الهيئة العامة للإحصاء" })).toHaveAttribute("href", "https://www.gastat.gov.sa/x");
+  await expect(page.getByRole("button", { name: /إرفاق|اعتماد/ })).toHaveCount(0);
+  expect(posts).toEqual(["/api/publisher/ideas/preview", "/api/publisher/sources/suggest"]);
+});
