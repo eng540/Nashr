@@ -6,6 +6,7 @@ from httpx import ASGITransport, AsyncClient
 
 import app.api.auth as auth_module
 import app.main as main_module
+from app.application.generic_artifact_review import _UNSET, StaleArtifactError, require_metadata_unchanged
 from app.domain.source_suggestions import SourceItem, merge_official_sources
 from app.infrastructure.database.session import get_session
 
@@ -36,6 +37,7 @@ class FakeService:
     meta = {"keep": "me", "needs_source": True}
     updates: list = []
     missing = False
+    live = None
 
     def __init__(self, _session): ...
 
@@ -44,9 +46,12 @@ class FakeService:
             raise LookupError("x")
         return {"review_status": FakeService.status, "metadata": dict(FakeService.meta)}
 
-    async def update(self, artifact_id, content, metadata):
+    async def update(self, artifact_id, content, metadata, expected_metadata=None):
         assert content is None
+        # mirror the real service: the guard runs under the lock against the live row
+        require_metadata_unchanged(FakeService.live if FakeService.live is not None else FakeService.meta, expected_metadata)
         FakeService.updates.append(metadata)
+        FakeService.live = metadata
         return {}
 
 
@@ -63,7 +68,7 @@ def _client(monkeypatch, status="DRAFT", missing=False):
     importlib.reload(main_module)
     import app.api.publisher_engine as api
 
-    FakeService.status, FakeService.updates, FakeService.missing = status, [], missing
+    FakeService.status, FakeService.updates, FakeService.missing, FakeService.live = status, [], missing, None
 
     async def no_db():
         yield None
@@ -139,3 +144,43 @@ async def test_validation(monkeypatch):
         assert (await c.post(PATH, json={"artifact_id": "nope", "urls": [OK.url]})).status_code == 422
         assert (await c.post(PATH, json={"artifact_id": str(AID), "urls": []})).status_code == 422
         assert (await c.post(PATH, json={"artifact_id": str(AID), "urls": [OK.url], "x": 1})).status_code == 422
+
+
+def test_guard_unit():
+    require_metadata_unchanged({"a": 1}, {"a": 1})
+    require_metadata_unchanged(None, {})
+    require_metadata_unchanged({"a": 2}, _UNSET)
+    with pytest.raises(StaleArtifactError):
+        require_metadata_unchanged({"a": 1, "x": 2}, {"a": 1})
+
+
+@pytest.mark.anyio
+async def test_concurrent_edit_between_read_and_write_is_409_and_lost_update_prevented(monkeypatch):
+    async with _client(monkeypatch) as c:
+        await _login(c)
+        original_get = FakeService.get
+
+        async def get_then_edit(self, artifact_id):
+            snap = await original_get(self, artifact_id)
+            # an editorial edit lands after our read, before our write
+            FakeService.live = {"keep": "me", "needs_source": True, "editor_note": "added meanwhile"}
+            return snap
+
+        monkeypatch.setattr(FakeService, "get", get_then_edit)
+        r = await c.post(PATH, json={"artifact_id": str(AID), "urls": [OK.url]})
+        assert r.status_code == 409
+        assert FakeService.updates == []
+        assert FakeService.live["editor_note"] == "added meanwhile"
+
+
+@pytest.mark.anyio
+async def test_two_sequential_attaches_keep_both(monkeypatch):
+    async with _client(monkeypatch) as c:
+        await _login(c)
+        assert (await c.post(PATH, json={"artifact_id": str(AID), "urls": [OK.url]})).status_code == 200
+        FakeService.meta = FakeService.live  # the second request reads the updated row
+        r = await c.post(PATH, json={"artifact_id": str(AID), "urls": [OTHER.url]})
+        assert r.status_code == 200
+        urls = [s["url"] for s in FakeService.live["official_sources"]]
+        assert urls == [OK.url, OTHER.url] and FakeService.live["keep"] == "me"
+        FakeService.meta = {"keep": "me", "needs_source": True}
