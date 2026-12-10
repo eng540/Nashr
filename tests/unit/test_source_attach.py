@@ -11,7 +11,7 @@ from app.domain.source_suggestions import SourceItem, merge_official_sources
 from app.infrastructure.database.session import get_session
 
 PATH = "/api/publisher/sources/attach"
-OK = SourceItem("الهيئة العامة للإحصاء", "https://www.gastat.gov.sa/news/permits", "t", "c")
+OK = SourceItem("الهيئة العامة للإحصاء", "https://www.stats.gov.sa/news/permits", "t", "c")
 OTHER = SourceItem("وزارة", "https://www.momah.gov.sa/a", "t", "c")
 BLOG = SourceItem("مدونة", "https://blog.example.com/p", "t", "c")
 AID = uuid.uuid4()
@@ -118,7 +118,7 @@ async def test_non_draft_is_409_and_untouched(monkeypatch, status):
 async def test_unknown_or_secondary_url_is_422_and_missing_is_404(monkeypatch):
     async with _client(monkeypatch) as c:
         await _login(c)
-        for u in (BLOG.url, "https://gov.sa.evil.com/x", "https://www.gastat.gov.sa/never-synced"):
+        for u in (BLOG.url, "https://gov.sa.evil.com/x", "https://www.stats.gov.sa/never-synced"):
             assert (await c.post(PATH, json={"artifact_id": str(AID), "urls": [u]})).status_code == 422
         assert (await c.post(PATH, json={"artifact_id": str(AID), "urls": [OK.url, BLOG.url]})).status_code == 422
     assert FakeService.updates == []
