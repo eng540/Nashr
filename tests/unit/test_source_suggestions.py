@@ -9,17 +9,18 @@ from app.domain.source_suggestions import SourceItem, is_official_url, suggest_s
 from app.infrastructure.database.session import get_session
 
 PATH = "/api/publisher/sources/suggest"
-GASTAT = SourceItem("الهيئة العامة للإحصاء", "https://www.stats.gov.sa/x", "x", "")  # not on list
-OK = SourceItem("الهيئة العامة للإحصاء", "https://www.gastat.gov.sa/news/permits", "رخص البناء الربع الأول",
+GASTAT = SourceItem("الهيئة العامة للإحصاء", "https://www.stats.gov.sa/x", "x", "")  # official host, but no matching text
+OK = SourceItem("الهيئة العامة للإحصاء", "https://www.stats.gov.sa/news/permits", "رخص البناء الربع الأول",
                 "بلغ عدد رخص البناء الصادرة ١٢٣٤ رخصة خلال الربع الأول")
 SECONDARY = SourceItem("مدونة", "https://blog.example.com/permits", "رخص البناء", "رخص البناء 1234")
 FAKE = SourceItem("تقليد", "https://gov.sa.evil.com/permits", "رخص البناء", "رخص البناء 1234")
 
 
 @pytest.mark.parametrize("url,ok", [
-    ("https://www.gastat.gov.sa/a", True), ("https://gov.sa", True), ("https://sbc.gov.sa/x", True),
+    ("https://www.stats.gov.sa/a", True), ("https://gov.sa", True), ("https://sbc.gov.sa/x", True),
     ("https://blog.example.com", False), ("https://gov.sa.evil.com", False), ("https://evilgov.sa", False),
-    ("ftp://gov.sa/x", False), ("", False), ("not a url", False),
+    ("https://www.stats.gov.sa/ar/w/cci", True), ("https://sce.org.sa/x", False),
+    ("https://www.saudieng.sa/", False), ("ftp://gov.sa/x", False), ("", False), ("not a url", False),
 ])
 def test_official_gate(url, ok):
     assert is_official_url(url) is ok
@@ -82,3 +83,8 @@ async def test_suggest_ok_validation_and_no_persist(monkeypatch):
         assert (await c.post(PATH, json={"queries": []})).status_code == 422
         assert (await c.post(PATH, json={"queries": ["x"] * 21})).status_code == 422
         assert (await c.post(PATH, json={"queries": ["x"], "extra": 1})).status_code == 422
+
+
+def test_dead_hosts_are_not_listed():
+    from app.domain.source_suggestions import OFFICIAL_DOMAINS
+    assert "sce.org.sa" not in OFFICIAL_DOMAINS and "gastat.gov.sa" not in OFFICIAL_DOMAINS
