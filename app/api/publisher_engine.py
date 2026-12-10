@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.frontend import frontend_index_response
 from app.api.instagram_connections import HEADERS, owner
 from app.domain.idea_engine import generate_ideas
 from app.domain.series_engine import build_series
@@ -44,6 +45,16 @@ async def _corpus(session: AsyncSession) -> list[tuple[str, str]]:
     )).all()
     return [(str(i), c) for i, c, m in rows
             if isinstance(c, str) and c.strip() and (m or {}).get("source_type") != "PLATFORM_VARIANT"]
+
+
+@router.get("/publisher/preview", include_in_schema=False)
+async def preview_page(request: Request):
+    owner(request)
+    response = frontend_index_response()
+    if response is None:
+        raise HTTPException(503, "واجهة المعاينة غير متاحة.")
+    response.headers.update(HEADERS)
+    return response
 
 
 @router.post("/api/publisher/ideas/preview")
