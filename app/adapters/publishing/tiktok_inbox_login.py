@@ -27,3 +27,11 @@ async def identity(client,token,open_id):
         if r.status_code!=200 or d.get('error',{}).get('code')!='ok' or u.get('open_id')!=open_id or not isinstance(u.get('display_name'),str) or not 1<=len(u['display_name'])<=500:raise ValueError()
         return {'open_id':open_id,'display_name':u['display_name']}
     except (httpx.HTTPError,ValueError,TypeError,AttributeError):raise TikTokLoginError('IDENTITY_CHECK') from None
+
+async def refresh(client,config,refresh_token):
+    """Exchange the refresh token for a new pair. Same validation as the first exchange; never logs a token."""
+    try:
+        r=await client.post('https://open.tiktokapis.com/v2/oauth/token/',data={'client_key':config['client_key'],'client_secret':config['client_secret'],'grant_type':'refresh_token','refresh_token':refresh_token})
+        if r.status_code!=200:raise TikTokLoginError('TOKEN_REFRESH')
+        return token_payload(r.json())
+    except (httpx.HTTPError,ValueError,TypeError):raise TikTokLoginError('TOKEN_REFRESH') from None
